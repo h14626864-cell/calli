@@ -6,7 +6,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import com.example.ai.configureAppCheck
 import com.example.ui.AmanApp
 import com.example.viewmodel.AmanViewModel
 
@@ -17,8 +16,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1 (MANDATORY): Configure Firebase App Check with launch intent before UI/ViewModels
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
 

@@ -440,8 +440,8 @@ fun SettingsScreen(
                 Text(
                     text = tr(
                         lang,
-                        "تُعالَج البصمات الصوتية والتسجيلات محلياً على جهازك فقط. باستثناء مقاطع صوتية قصيرة (5 ثوانٍ) تُرسل للتحليل الذكي عبر Gemini بموافقتك الصريحة لاكتشاف الاستنساخ الصوتي ولغة الاحتيال، ولا يتم تخزينها لدينا.",
-                        "Voiceprints and local acoustic processing stay strictly on your device. Only short 5-second audio chunks are sent to Gemini AI with your explicit consent to detect synthetic speech and scam cues."
+                        "تُعالَج البصمة الصوتية محلياً على جهازك. أثناء المكالمة، يُبث الصوت الحي إلى Modulate بموافقتك الصريحة لاكتشاف الصوت الاصطناعي، ويُغلق الاتصال فور انتهاء المكالمة.",
+                        "Your enrolled voiceprint stays on-device. During calls, live audio is streamed to Modulate with your explicit consent for synthetic-voice detection, and the stream closes when the call ends."
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = glass.subtleText
@@ -452,7 +452,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = tr(lang, "موافقة إرسال مقاطع 5 ثوانٍ لـ Gemini", "Consent to send 5s chunks to Gemini AI"),
+                        text = tr(lang, "موافقة بث صوت المكالمة إلى Modulate", "Consent to stream call audio to Modulate API"),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)

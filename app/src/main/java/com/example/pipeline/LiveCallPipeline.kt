@@ -6,8 +6,8 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
-import com.example.ai.GeminiAnalysisOutcome
-import com.example.ai.GeminiVoiceAnalyzer
+import com.example.ai.ModulateAnalysisOutcome
+import com.example.ai.ModulateVoiceAnalyzer
 import com.example.audio.FftMath
 import com.example.data.CallRecordDao
 import com.example.data.CallRecordEntity
@@ -55,7 +55,7 @@ data class RawAudioChunk(
  *   1) On-device denoiser + telephony-band speaker voiceprint matching (rolling window)
  *   2) On-device AASIST-L anti-spoofing ONNX detector on RAW chunk audio (when calibrated)
  *   3) On-device acoustic deepfake forensics (F0 jitter, shimmer, pitch flatness, spectral flatness)
- *   4) Gemini multimodal raw-audio synthesis & scam analysis with cumulative context
+ *   4) Modulate streaming synthetic-voice detection + local voice identity matching
  *   5) Deterministic Arabic (Egyptian/Gulf/MSA) + English high-risk scam phrase safety net
  * - Keeps 0-20s calm warmup (with immediate override only on unmistakable high-confidence scam/clone danger).
  * - Persists final verdict, highest risk moment, and timeline notes into Room.
@@ -65,7 +65,7 @@ class LiveCallPipeline(
     private val denoiser: AudioDenoiser,
     private val verifier: SpeakerVerifier,
     private val antiSpoofDetector: AntiSpoofDetector = OnnxAntiSpoofDetector(context),
-    private val geminiAnalyzer: GeminiVoiceAnalyzer,
+    private val modulateAnalyzer: ModulateVoiceAnalyzer,
     private val callRecordDao: CallRecordDao
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -280,6 +280,7 @@ class LiveCallPipeline(
     }
 
     private fun stopJobsOnly() {
+        modulateAnalyzer.stopSession()
         timerJob?.cancel()
         timerJob = null
         chunkChannel?.close()
@@ -308,7 +309,7 @@ class LiveCallPipeline(
         }
         silentStreakCount = 0
 
-        // 2. Keep raw audio for Gemini & denoise a separate copy for voiceprint extraction
+        // 2. Keep raw audio for Modulate & denoise a separate copy for voiceprint extraction
         val denoisedPcm = denoiser.denoise(chunk.pcm16, chunk.sampleRate)
         val probeProfile = verifier.extractVoiceprint(denoisedPcm, chunk.sampleRate)
 
@@ -345,7 +346,7 @@ class LiveCallPipeline(
             currentSimilarityAvg = rollingSimilarity.average().roundToInt().coerceIn(5, 96)
         }
 
-        // 5. Gemini multimodal synthetic + scam analysis on RAW audio (with linear AGC inside analyzer)
+        // 5. Modulate streaming synthetic-voice analysis on the live call audio
         var aiUnavailable = false
         var aiBannerAr: String? = null
         var aiBannerEn: String? = null
@@ -357,20 +358,14 @@ class LiveCallPipeline(
 
         if (currentSettings.aiConsentGranted) {
             when (
-                val outcome = geminiAnalyzer.analyzeRawChunk(
+                val outcome = modulateAnalyzer.analyzeRawChunk(
                     rawPcm16 = chunk.pcm16,
-                    sampleRate = chunk.sampleRate,
-                    chunkIndex = chunk.chunkIndex,
-                    elapsedSec = chunk.timestampSec,
-                    contactName = _state.value.contactName,
-                    speakerSimilarityPercent = currentSimilarityAvg,
-                    probeMetrics = probeProfile,
-                    previousSummary = rollingSummary
+                    sampleRate = chunk.sampleRate
                 )
             ) {
-                is GeminiAnalysisOutcome.Success -> {
+                is ModulateAnalysisOutcome.Success -> {
                     val res = outcome.result
-                    rollingSummary = res.updatedSummary
+                    rollingSummary = res.updatedSummary.ifBlank { rollingSummary }
 
                     // Deterministic Arabic/English transcript scam phrase cross-check
                     val matchedScamCue = detectTranscriptScamCue(res.transcript)
@@ -380,7 +375,7 @@ class LiveCallPipeline(
                         res.scamProbability
                     }
 
-                    // Blend Gemini synthetic estimate with gentle on-device forensic telemetry
+                    // Use Modulate synthetic estimate; keep local speaker matching as identity signal
                     val blendedChunkSynth = if (probeProfile.voicedDurationSec >= 1.2f) {
                         (0.82f * res.syntheticProbability + 0.18f * localSynthHint).coerceIn(0f, 0.95f)
                     } else {
@@ -434,7 +429,7 @@ class LiveCallPipeline(
                         )
                     }
                 }
-                is GeminiAnalysisOutcome.Unavailable -> {
+                is ModulateAnalysisOutcome.Unavailable -> {
                     aiUnavailable = true
                     aiBannerAr = outcome.reasonAr
                     aiBannerEn = outcome.reasonEn

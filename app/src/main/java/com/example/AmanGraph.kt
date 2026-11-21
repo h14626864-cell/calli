@@ -1,7 +1,7 @@
 package com.example
 
 import android.content.Context
-import com.example.ai.GeminiVoiceAnalyzer
+import com.example.ai.ModulateVoiceAnalyzer
 import com.example.data.AmanDatabase
 import com.example.data.ContactsRepository
 import com.example.data.SettingsRepository
@@ -19,8 +19,7 @@ import com.example.service.AmanServiceBridge
  * AmanInCallService, and CallProtectionService so incoming calls on a locked device
  * can match local Room voiceprints and run live analysis immediately.
  *
- * NOTE: Firebase App Check is intentionally NOT initialized here; it is always wired
- * inside Activity.onCreate(savedInstanceState) via configureAppCheck(this, intent).
+ * NOTE: Modulate API is used directly for live synthetic-voice detection.
  */
 class AmanGraph private constructor(appContext: Context) {
 
@@ -30,13 +29,13 @@ class AmanGraph private constructor(appContext: Context) {
     val denoiser: AudioDenoiser = CompositeAudioDenoiser(appContext)
     val verifier: SpeakerVerifier = CompositeSpeakerVerifier(appContext)
     val antiSpoofDetector: AntiSpoofDetector = OnnxAntiSpoofDetector(appContext)
-    val geminiAnalyzer: GeminiVoiceAnalyzer = GeminiVoiceAnalyzer(appContext)
+    val modulateAnalyzer: ModulateVoiceAnalyzer = ModulateVoiceAnalyzer(appContext)
     val pipeline: LiveCallPipeline = LiveCallPipeline(
         context = appContext,
         denoiser = denoiser,
         verifier = verifier,
         antiSpoofDetector = antiSpoofDetector,
-        geminiAnalyzer = geminiAnalyzer,
+        modulateAnalyzer = modulateAnalyzer,
         callRecordDao = database.callRecordDao()
     ).also {
         AmanServiceBridge.activePipeline = it

@@ -13,7 +13,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ai.configureAppCheck
 import com.example.model.AmanSettings
 import com.example.service.TelecomCallBridge
 import com.example.ui.screens.FullScreenInCallScreen
@@ -30,8 +29,6 @@ class InCallActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Ensure Firebase App Check is configured even on cold-start incoming call
-        configureAppCheck(this, intent)
 
         configureLockScreenDisplay()
         enableEdgeToEdge()
