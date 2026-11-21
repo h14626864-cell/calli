@@ -142,6 +142,34 @@ fun KeypadScreen(
         onRefreshDefaultDialer()
     }
 
+    fun launchDialerRoleRequest() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rm = context.getSystemService(RoleManager::class.java)
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER) &&
+                    !rm.isRoleHeld(RoleManager.ROLE_DIALER)
+                ) {
+                    defaultDialerLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER))
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val intent = Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).putExtra(
+                    TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
+                    context.packageName
+                )
+                defaultDialerLauncher.launch(intent)
+            }
+        } catch (_: Exception) {
+            onRefreshDefaultDialer()
+        }
+    }
+
+    val dialerPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        launchDialerRoleRequest()
+    }
+
     val sim1Option = simAccounts.firstOrNull { it.slotNumber == 1 }
     val sim2Option = simAccounts.firstOrNull { it.slotNumber == 2 }
     val sim1Title = sim1Option?.carrierName?.takeIf { it.isNotBlank() }?.let {
@@ -169,24 +197,16 @@ fun KeypadScreen(
             if (!isDefaultDialer) {
                 LiquidGlassPill(
                     onClick = {
-                        try {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                val rm = context.getSystemService(RoleManager::class.java)
-                                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER) &&
-                                    !rm.isRoleHeld(RoleManager.ROLE_DIALER)
-                                ) {
-                                    defaultDialerLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER))
-                                }
-                            } else {
-                                @Suppress("DEPRECATION")
-                                val intent = Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).putExtra(
-                                    TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
-                                    context.packageName
-                                )
-                                defaultDialerLauncher.launch(intent)
-                            }
-                        } catch (_: Exception) {
-                        }
+                        dialerPermissionsLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.CALL_PHONE,
+                                Manifest.permission.READ_PHONE_STATE,
+                                Manifest.permission.READ_CALL_LOG,
+                                Manifest.permission.WRITE_CALL_LOG,
+                                Manifest.permission.ANSWER_PHONE_CALLS,
+                                Manifest.permission.READ_PHONE_NUMBERS
+                            )
+                        )
                     },
                     modifier = Modifier.testTag("set_default_dialer_banner")
                 ) {

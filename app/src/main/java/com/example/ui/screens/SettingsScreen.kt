@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.app.role.RoleManager
 import android.content.Intent
 import android.os.Build
@@ -100,6 +101,36 @@ fun SettingsScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         onRefreshDefaultDialer()
+    }
+
+    fun launchDialerRoleRequest() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rm = context.getSystemService(RoleManager::class.java)
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER) &&
+                    !rm.isRoleHeld(RoleManager.ROLE_DIALER)
+                ) {
+                    roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER))
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val intent = Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).putExtra(
+                    TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
+                    context.packageName
+                )
+                roleLauncher.launch(intent)
+            }
+        } catch (_: Exception) {
+            onRefreshDefaultDialer()
+        }
+    }
+
+    val dialerPermissionsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        // Android may reject ROLE_DIALER until the sensitive phone permissions
+        // are granted, so always request the role only after this callback.
+        launchDialerRoleRequest()
     }
 
     Column(
@@ -325,24 +356,16 @@ fun SettingsScreen(
                     actionLabel = if (isDefaultDialer) tr(lang, "مفعّل ✓", "Active ✓") else tr(lang, "تفعيل", "Set"),
                     onClick = {
                         if (!isDefaultDialer) {
-                            try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    val rm = context.getSystemService(RoleManager::class.java)
-                                    if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER) &&
-                                        !rm.isRoleHeld(RoleManager.ROLE_DIALER)
-                                    ) {
-                                        roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER))
-                                    }
-                                } else {
-                                    @Suppress("DEPRECATION")
-                                    val intent = Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).putExtra(
-                                        TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
-                                        context.packageName
-                                    )
-                                    roleLauncher.launch(intent)
-                                }
-                            } catch (_: Exception) {
-                            }
+                            dialerPermissionsLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.CALL_PHONE,
+                                    Manifest.permission.READ_PHONE_STATE,
+                                    Manifest.permission.READ_CALL_LOG,
+                                    Manifest.permission.WRITE_CALL_LOG,
+                                    Manifest.permission.ANSWER_PHONE_CALLS,
+                                    Manifest.permission.READ_PHONE_NUMBERS
+                                )
+                            )
                         } else {
                             onRefreshDefaultDialer()
                         }
