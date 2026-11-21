@@ -409,6 +409,31 @@ object TelecomCallBridge {
         }
     }
 
+    /** The analyzer listens to the handset mic, so the far-end caller must use speakerphone. */
+    fun forceAnalysisAudio() {
+        try {
+            activeService?.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            val audioManager = activeService?.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            if (audioManager != null) {
+                val max = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
+                val target = (max * 0.80f).toInt().coerceAtLeast(1)
+                if (audioManager.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) < target) {
+                    audioManager.setStreamVolume(
+                        android.media.AudioManager.STREAM_VOICE_CALL,
+                        target,
+                        0
+                    )
+                }
+            }
+            _callState.update {
+                it.copy(audioRoute = CallAudioState.ROUTE_SPEAKER, isSpeakerOn = true)
+            }
+            AmanServiceBridge.activePipeline?.updateSpeakerState(true)
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to force speakerphone for analysis", e)
+        }
+    }
+
     fun toggleHold() {
         try {
             val call = currentCall ?: return
@@ -479,6 +504,8 @@ class AmanInCallService : InCallService() {
             when (state) {
                 Call.STATE_ACTIVE -> {
                     cancelIncomingCallNotification()
+                    // Live analysis requires the far-end voice to reach the handset mic.
+                    TelecomCallBridge.forceAnalysisAudio()
                     if (TelecomCallBridge.consumeAutoSpeakerRequest()) {
                         TelecomCallBridge.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
                         serviceScope.launch {
@@ -721,6 +748,11 @@ class AmanInCallService : InCallService() {
             val graph = AmanGraph.get(applicationContext)
             AmanServiceBridge.activePipeline = graph.pipeline
             if (graph.pipeline.state.value.isActive) return@launch
+            // Route first, then retry after Telecom applies the route on devices
+            // that switch audio a little after the call becomes ACTIVE.
+            TelecomCallBridge.forceAnalysisAudio()
+            delay(250L)
+            TelecomCallBridge.forceAnalysisAudio()
             val matched = graph.contactsRepo.findByPhoneNumber(number)
             val settings = graph.settingsRepo.settingsFlow.first()
             val name = matched?.displayName

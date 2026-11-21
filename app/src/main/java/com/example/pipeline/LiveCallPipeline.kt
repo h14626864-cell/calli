@@ -298,8 +298,8 @@ class LiveCallPipeline(
                 _state.update {
                     it.copy(
                         chunksProcessed = it.chunksProcessed + 1,
-                        warningBannerAr = "الصوت منخفض جداً — شغّل مكبر الصوت ليتمكن أمان من السماع",
-                        warningBannerEn = "Audio is quiet — turn on speakerphone so Aman can hear clearly"
+                        warningBannerAr = "لا يمكن تحليل صوت الطرف الآخر بوضوح بدون مكبر الصوت — أمان يفعّله تلقائياً للتحليل",
+                        warningBannerEn = "The far-end voice cannot be analyzed clearly without speakerphone — Aman enables it automatically for analysis"
                     )
                 }
             } else {

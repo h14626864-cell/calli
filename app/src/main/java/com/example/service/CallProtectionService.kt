@@ -116,7 +116,8 @@ class CallProtectionService : Service() {
                 createNotificationChannel()
                 val notification = buildNotification(
                     title = "أمان يحمي مكالمتك الآن",
-                    body = if (contact.isNotBlank()) "تحليل صوتي مباشر — $contact" else "تحليل صوتي مباشر"
+                    body = if (contact.isNotBlank()) "تحليل صوتي مباشر — مكبر الصوت مفعّل — $contact"
+                    else "تحليل صوتي مباشر — مكبر الصوت مفعّل"
                 )
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -147,6 +148,9 @@ class CallProtectionService : Service() {
     private fun startContinuousChunkCapture() {
         captureJob?.cancel()
         captureJob = serviceScope.launch {
+            // The remote caller must be audible to the handset microphone for
+            // Modulate and the local voice matcher to analyze the call.
+            TelecomCallBridge.forceAnalysisAudio()
             val pipeline = resolvePipeline()
             var sourceIndex = 0
             var recorder = MicCaptureController.openRecorder(

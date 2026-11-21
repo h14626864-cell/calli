@@ -646,6 +646,9 @@ class AmanViewModel(application: Application) : AndroidViewModel(application) {
             val matched = explicitContact ?: contactsRepo.findByPhoneNumber(phoneNumber)
             val name = matched?.displayName ?: phoneNumber.ifBlank { "مكالمة نشطة" }
             val num = matched?.phoneNumber ?: phoneNumber
+            // Analysis listens through the handset microphone, so the remote
+            // caller must be routed through speakerphone first.
+            TelecomCallBridge.forceAnalysisAudio()
             pipeline.startSession(
                 contactName = name,
                 phoneNumber = num,
