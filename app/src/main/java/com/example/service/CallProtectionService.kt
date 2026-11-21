@@ -1,0 +1,332 @@
+package com.example.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import com.example.AmanGraph
+import com.example.InCallActivity
+import com.example.MainActivity
+import com.example.R
+import com.example.audio.FftMath
+import com.example.audio.MicCaptureController
+import com.example.audio.OpenedAudioRecorder
+import com.example.model.RiskLevel
+import com.example.pipeline.LiveCallPipeline
+import com.example.pipeline.RawAudioChunk
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.sqrt
+
+object AmanServiceBridge {
+    @Volatile
+    var activePipeline: LiveCallPipeline? = null
+}
+
+/**
+ * Foreground Service (`foregroundServiceType="microphone"`) that continuously captures
+ * 5-second 16kHz PCM audio chunks during an active phone call and feeds [LiveCallPipeline].
+ * - Always resolves the shared pipeline from [AmanGraph] so cold-start incoming calls work reliably.
+ * - Disables AcousticEchoCanceler so the remote caller's speakerphone voice is NEVER erased.
+ * - Automatically switches audio source (VOICE_RECOGNITION -> MIC) if initial chunks are silenced.
+ */
+class CallProtectionService : Service() {
+
+    companion object {
+        private const val TAG = "CallProtectionService"
+        const val CHANNEL_ID = "aman_call_protection_channel"
+        const val NOTIFICATION_ID = 7001
+        const val ACTION_START = "com.example.action.START_PROTECTION"
+        const val ACTION_STOP = "com.example.action.STOP_PROTECTION"
+        const val EXTRA_CONTACT_NAME = "extra_contact_name"
+
+        fun start(context: Context, contactName: String) {
+            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasMic) {
+                Log.w(TAG, "Skipping CallProtectionService.start: RECORD_AUDIO not granted")
+                return
+            }
+            val intent = Intent(context, CallProtectionService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_CONTACT_NAME, contactName)
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to start CallProtectionService from current app state", e)
+            }
+        }
+
+        fun stop(context: Context) {
+            val intent = Intent(context, CallProtectionService::class.java).apply {
+                action = ACTION_STOP
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var captureJob: Job? = null
+    private var notificationObserverJob: Job? = null
+    private var openedRecorder: OpenedAudioRecorder? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopCaptureAndSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                    this,
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    Log.w(TAG, "Stopping CallProtectionService: RECORD_AUDIO permission missing")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val contact = intent?.getStringExtra(EXTRA_CONTACT_NAME).orEmpty()
+                createNotificationChannel()
+                val notification = buildNotification(
+                    title = "أمان يحمي مكالمتك الآن",
+                    body = if (contact.isNotBlank()) "تحليل صوتي مباشر — $contact" else "تحليل صوتي مباشر"
+                )
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "startForeground failed (background restriction); continuing in-process capture", e)
+                }
+                startContinuousChunkCapture()
+                observeVerdictForNotification()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun resolvePipeline(): LiveCallPipeline {
+        val pipeline = AmanGraph.get(applicationContext).pipeline
+        AmanServiceBridge.activePipeline = pipeline
+        return pipeline
+    }
+
+    private fun startContinuousChunkCapture() {
+        captureJob?.cancel()
+        captureJob = serviceScope.launch {
+            val pipeline = resolvePipeline()
+            var sourceIndex = 0
+            var recorder = MicCaptureController.openRecorder(
+                attachHardwareEffects = false, // Raw audio path: no NoiseSuppressor, no AEC, no AGC
+                attachEchoCanceler = false,
+                startCandidateIndex = sourceIndex
+            )
+            if (recorder == null) {
+                Log.e(TAG, "Unable to initialize AudioRecord in CallProtectionService")
+                return@launch
+            }
+            openedRecorder = recorder
+            pipeline.updateAudioSourceLabel(recorder.sourceLabel)
+
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            @Suppress("DEPRECATION")
+            val speakerOn = TelecomCallBridge.callState.value.isSpeakerOn || (audioManager?.isSpeakerphoneOn == true)
+            pipeline.updateSpeakerState(speakerOn)
+
+            val chunkSamples = MicCaptureController.SAMPLE_RATE * 5 // 5.0 seconds = 80,000 samples
+            val chunkBuffer = ShortArray(chunkSamples)
+            val readFrame = ShortArray(1600) // 100ms frame
+            var offset = 0
+            var chunkIndex = 0
+            var silentChunksInARow = 0
+            var switchedSourceOnce = false
+
+            try {
+                recorder.recorder.startRecording()
+                while (isActive) {
+                    val activeRec = recorder ?: break
+                    val read = activeRec.recorder.read(readFrame, 0, readFrame.size)
+                    if (read > 0) {
+                        var sumSq = 0.0
+                        for (i in 0 until read) {
+                            val s = readFrame[i]
+                            val n = s / 32768.0
+                            sumSq += n * n
+                        }
+                        val rms = sqrt(sumSq / read).toFloat()
+                        pipeline.pushLiveAmplitude((rms * 4.8f).coerceIn(0.06f, 1f))
+
+                        var srcPos = 0
+                        while (srcPos < read) {
+                            val copyLen = minOf(read - srcPos, chunkSamples - offset)
+                            System.arraycopy(readFrame, srcPos, chunkBuffer, offset, copyLen)
+                            offset += copyLen
+                            srcPos += copyLen
+
+                            if (offset >= chunkSamples) {
+                                chunkIndex++
+                                val completed = chunkBuffer.copyOf()
+                                offset = 0
+
+                                // If first 2 chunks are near-silent digital zeros, try switching AudioSource once
+                                val rmsDb = FftMath.computeRmsDb(completed)
+                                if (rmsDb < -62f) {
+                                    silentChunksInARow++
+                                } else {
+                                    silentChunksInARow = 0
+                                }
+
+                                pipeline.submitChunk(
+                                    RawAudioChunk(
+                                        chunkIndex = chunkIndex,
+                                        timestampSec = chunkIndex * 5,
+                                        pcm16 = completed,
+                                        sampleRate = MicCaptureController.SAMPLE_RATE
+                                    )
+                                )
+
+                                if (silentChunksInARow >= 2 && !switchedSourceOnce) {
+                                    switchedSourceOnce = true
+                                    sourceIndex = 1 // Fallback to MIC
+                                    Log.w(TAG, "Audio source silent — switching AudioRecord source to fallback #$sourceIndex")
+                                    activeRec.releaseSafely()
+                                    val nextRec = MicCaptureController.openRecorder(
+                                        attachHardwareEffects = false,
+                                        attachEchoCanceler = false,
+                                        startCandidateIndex = sourceIndex
+                                    )
+                                    recorder = nextRec
+                                    openedRecorder = nextRec
+                                    if (nextRec != null) {
+                                        pipeline.updateAudioSourceLabel(nextRec.sourceLabel)
+                                        nextRec.recorder.startRecording()
+                                    } else {
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error during live call chunk capture", e)
+            } finally {
+                recorder?.releaseSafely()
+                openedRecorder = null
+            }
+        }
+    }
+
+    private fun observeVerdictForNotification() {
+        notificationObserverJob?.cancel()
+        val pipeline = resolvePipeline()
+        notificationObserverJob = serviceScope.launch {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            pipeline.state.collect { s ->
+                if (!s.isActive) return@collect
+                val (title, body) = when (s.riskLevel) {
+                    RiskLevel.LISTENING -> "أمان يستمع..." to "تحليل أولي (${s.elapsedSec}ث / 20ث)"
+                    RiskLevel.SAFE -> "آمن (${s.confidencePercent}%)" to (s.reasonsAr.firstOrNull() ?: "الصوت طبيعي")
+                    RiskLevel.SUSPICIOUS -> "مشتبه به (${s.confidencePercent}%)" to (s.reasonsAr.firstOrNull() ?: "تحقق بسؤال أمان")
+                    RiskLevel.DANGER -> "خطر محتمل (${s.confidencePercent}%)" to (s.reasonsAr.firstOrNull() ?: "لا تشارك أموالاً أو رموزاً")
+                }
+                nm.notify(NOTIFICATION_ID, buildNotification(title, body))
+            }
+        }
+    }
+
+    private fun stopCaptureAndSelf() {
+        captureJob?.cancel()
+        notificationObserverJob?.cancel()
+        openedRecorder?.releaseSafely()
+        openedRecorder = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        openedRecorder?.releaseSafely()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "حماية المكالمات المباشرة — أمان",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "إشعار مستمر أثناء تحليل المكالمة"
+                setSound(null, null)
+                enableVibration(false)
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(title: String, body: String): Notification {
+        val targetClass = if (TelecomCallBridge.callState.value.hasCall) {
+            InCallActivity::class.java
+        } else {
+            MainActivity::class.java
+        }
+        val openIntent = Intent(this, targetClass).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(pendingIntent)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+}

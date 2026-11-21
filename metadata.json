@@ -1,0 +1,6 @@
+{
+  "name": "أمان",
+  "description": "Phone dialer app that protects users from AI voice-clone scam calls via live voiceprint and Gemini audio analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
