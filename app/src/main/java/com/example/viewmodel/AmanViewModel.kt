@@ -164,9 +164,26 @@ class AmanViewModel(application: Application) : AndroidViewModel(application) {
     val contacts: StateFlow<List<DeviceContact>> = contactsRepo.mergedContacts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val recents: StateFlow<List<CallSummaryRecord>> = database.callRecordDao().observeAll()
-        .map { list -> list.map { it.toDomain() } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recents: StateFlow<List<CallSummaryRecord>> = kotlinx.coroutines.flow.combine(
+        database.callRecordDao().observeAll(),
+        contactsRepo.mergedContacts
+    ) { list, contactList ->
+        val byPhone = contactList.associateBy { it.normalizedPhone }
+        list.map { entity ->
+            val rec = entity.toDomain()
+            val looksLikeNumber = rec.contactName.isBlank() || rec.contactName.none { it.isLetter() }
+            if (!rec.isDemo && looksLikeNumber && rec.phoneNumber.isNotBlank()) {
+                val match = byPhone[com.example.model.normalizePhoneNumber(rec.phoneNumber)]
+                if (match != null && match.displayName.isNotBlank() && match.displayName.any { it.isLetter() }) {
+                    rec.copy(contactName = match.displayName)
+                } else {
+                    rec
+                }
+            } else {
+                rec
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val testLabClips: StateFlow<List<TestLabClip>> = database.testLabClipDao().observeAll()
         .map { list -> list.map { it.toDomain() } }

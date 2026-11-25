@@ -153,6 +153,38 @@ fun AmanApp(
         }
     }
 
+    fun askOverlayOnce() {
+        val prefs = context.getSharedPreferences("aman_prefs", android.content.Context.MODE_PRIVATE)
+        if (!android.provider.Settings.canDrawOverlays(context) && !prefs.getBoolean("overlay_asked", false)) {
+            prefs.edit().putBoolean("overlay_asked", true).apply()
+            try {
+                context.startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:" + context.packageName)
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    val startupContactsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshContacts()
+        askOverlayOnce()
+    }
+
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            startupContactsLauncher.launch(Manifest.permission.READ_CONTACTS)
+        } else {
+            viewModel.refreshContacts()
+            askOverlayOnce()
+        }
+    }
+
     fun initiateCallWithPermissions(rawNumber: String) {
         val hasPerms = ContextCompat.checkSelfPermission(
             context,

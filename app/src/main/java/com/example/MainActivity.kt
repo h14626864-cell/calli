@@ -13,6 +13,17 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: AmanViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        com.example.service.AppVisibility.visibleActivities++
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.example.service.AppVisibility.visibleActivities =
+            (com.example.service.AppVisibility.visibleActivities - 1).coerceAtLeast(0)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 

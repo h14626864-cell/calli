@@ -292,7 +292,7 @@ class LiveCallPipeline(
     private suspend fun processChunk(chunk: RawAudioChunk) {
         // 1. Check raw signal level (detect silenced microphone / speaker off)
         val rawRmsDb = FftMath.computeRmsDb(chunk.pcm16)
-        if (rawRmsDb < -56f) {
+        if (rawRmsDb < -72f) {
             silentStreakCount++
             if (silentStreakCount >= 2) {
                 _state.update {

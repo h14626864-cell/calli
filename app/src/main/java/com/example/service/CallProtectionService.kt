@@ -207,7 +207,10 @@ class CallProtectionService : Service() {
 
                                 // If first 2 chunks are near-silent digital zeros, try switching AudioSource once
                                 val rmsDb = FftMath.computeRmsDb(completed)
-                                if (rmsDb < -62f) {
+                                // Quiet speaker audio is lifted with a plain linear gain (no AGC/compression),
+                                // so the spectral shape the detector relies on is preserved.
+                                boostQuietChunk(completed, rmsDb)
+                                if (rmsDb < -72f) {
                                     silentChunksInARow++
                                 } else {
                                     silentChunksInARow = 0
@@ -251,6 +254,29 @@ class CallProtectionService : Service() {
                 recorder?.releaseSafely()
                 openedRecorder = null
             }
+        }
+    }
+
+    /**
+     * Lifts a quiet far-end chunk (speakerphone picked up by the mic) toward a healthy level using one
+     * linear gain factor. No compression or limiting: only scales, and never beyond what avoids clipping.
+     * Digital silence is left untouched.
+     */
+    private fun boostQuietChunk(pcm: ShortArray, currentRmsDb: Float) {
+        val targetDb = -22f
+        val maxGainDb = 30f
+        if (currentRmsDb <= -72f || currentRmsDb >= targetDb) return
+        var peak = 1
+        for (v in pcm) {
+            val a = kotlin.math.abs(v.toInt())
+            if (a > peak) peak = a
+        }
+        val wantedGain = Math.pow(10.0, (minOf(targetDb - currentRmsDb, maxGainDb)) / 20.0)
+        val peakSafeGain = 30000.0 / peak
+        val gain = minOf(wantedGain, peakSafeGain)
+        if (gain <= 1.05) return
+        for (i in pcm.indices) {
+            pcm[i] = (pcm[i] * gain).toInt().coerceIn(-32768, 32767).toShort()
         }
     }
 

@@ -208,6 +208,35 @@ class ContactsRepository(
                 voiceprint = vp
             )
         }
-        return systemContacts.value.firstOrNull { it.normalizedPhone == normalized }
+        systemContacts.value.firstOrNull { it.normalizedPhone == normalized }?.let { return it }
+        val directName = lookupNameDirect(phoneNumber) ?: return null
+        return DeviceContact(
+            contactKey = "sys_$normalized",
+            displayName = directName,
+            phoneNumber = phoneNumber,
+            normalizedPhone = normalized
+        )
+    }
+
+    /** Asks Android's contact database directly, so names resolve even before the cached list is loaded. */
+    private suspend fun lookupNameDirect(number: String): String? = withContext(Dispatchers.IO) {
+        if (!hasContactsPermission() || number.isBlank()) return@withContext null
+        try {
+            val uri = android.net.Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                android.net.Uri.encode(number)
+            )
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.trim()?.takeIf { it.isNotBlank() } else null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 }

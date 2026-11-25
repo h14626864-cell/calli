@@ -416,7 +416,7 @@ object TelecomCallBridge {
             val audioManager = activeService?.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
             if (audioManager != null) {
                 val max = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_VOICE_CALL)
-                val target = (max * 0.80f).toInt().coerceAtLeast(1)
+                val target = max.coerceAtLeast(1)
                 if (audioManager.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL) < target) {
                     audioManager.setStreamVolume(
                         android.media.AudioManager.STREAM_VOICE_CALL,
@@ -532,9 +532,21 @@ class AmanInCallService : InCallService() {
         }
     }
 
+    private var pill: CallPillOverlay? = null
+
     override fun onCreate() {
         super.onCreate()
         TelecomCallBridge.attachService(this)
+        val overlay = CallPillOverlay(applicationContext)
+        pill = overlay
+        serviceScope.launch {
+            while (true) {
+                val live = AmanServiceBridge.activePipeline?.state?.value
+                val risk = if (live != null && live.verdictRevealed) live.riskLevel else null
+                overlay.update(TelecomCallBridge.callState.value, risk)
+                delay(1000L)
+            }
+        }
     }
 
     override fun onCallAudioStateChanged(audioState: CallAudioState?) {
@@ -605,6 +617,8 @@ class AmanInCallService : InCallService() {
     override fun onDestroy() {
         cancelIncomingCallNotification()
         TelecomCallBridge.attachService(null)
+        pill?.hide()
+        pill = null
         serviceScope.cancel()
         super.onDestroy()
     }
