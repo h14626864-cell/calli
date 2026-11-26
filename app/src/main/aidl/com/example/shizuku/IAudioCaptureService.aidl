@@ -10,10 +10,10 @@ interface IAudioCaptureService {
 
     // Starts capturing far-end call audio. Returns the read end of a pipe that carries
     // raw PCM: signed 16-bit little-endian, 16 kHz, mono. Throws IllegalStateException on failure.
-    ParcelFileDescriptor startCapture();
+    ParcelFileDescriptor startCapture() = 1;
 
-    void stopCapture();
+    void stopCapture() = 2;
 
     // Human readable status, e.g. "VOICE_DOWNLINK@16000" or the last error list.
-    String getStatus();
+    String getStatus() = 3;
 }
