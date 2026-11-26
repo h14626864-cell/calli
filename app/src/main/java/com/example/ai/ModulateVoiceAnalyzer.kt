@@ -74,7 +74,11 @@ class ModulateVoiceAnalyzer(private val context: Context) {
             ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        // INTERNET is advertised by the transport; VALIDATED is stronger, but
+        // some OEMs report it late after Wi-Fi connects. Let OkHttp report the
+        // actual TLS/API error when a connection is attempted.
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     suspend fun startSession(): ModulateAnalysisOutcome? {
@@ -116,6 +120,10 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                     Log.e(TAG, "Modulate WebSocket failure", t)
                 }
 
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    lastFailure = "WebSocket $code${if (reason.isBlank()) "" else ": $reason"}"
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     sessionOpen = false
                 }
@@ -133,9 +141,19 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 }
         } catch (e: Exception) {
             val rejected = lastFailure.startsWith("401") || lastFailure.startsWith("403")
+            val tlsFailure = lastFailure.contains("SSL", ignoreCase = true) ||
+                lastFailure.contains("certificate", ignoreCase = true)
             ModulateAnalysisOutcome.Unavailable(
-                if (rejected) "مفتاح Modulate مرفوض ($lastFailure)" else "تعذر الاتصال بخدمة Modulate: $lastFailure",
-                if (rejected) "Modulate rejected the API key ($lastFailure)" else "Modulate connection failed: $lastFailure"
+                when {
+                    rejected -> "مفتاح Modulate مرفوض ($lastFailure)"
+                    tlsFailure -> "فشل أمان الاتصال بخدمة Modulate (TLS/شهادة). تحقق من التاريخ والوقت، وVPN أو Private DNS، ثم أعد المحاولة. ($lastFailure)"
+                    else -> "تعذر الاتصال بخدمة Modulate: $lastFailure"
+                },
+                when {
+                    rejected -> "Modulate rejected the API key ($lastFailure)"
+                    tlsFailure -> "Secure TLS connection to Modulate failed. Check date/time, VPN or Private DNS, then retry. ($lastFailure)"
+                    else -> "Modulate connection failed: $lastFailure"
+                }
             )
         }
     }

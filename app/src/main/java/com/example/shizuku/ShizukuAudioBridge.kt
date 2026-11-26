@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +110,35 @@ object ShizukuAudioBridge {
             Shizuku.requestPermission(PERMISSION_REQUEST_CODE)
         } catch (t: Throwable) {
             Log.w(TAG, "requestPermission failed", t)
+        }
+    }
+
+    /** One-tap setup entry point: open Shizuku when installed, otherwise its official page. */
+    fun openSetup(context: Context) {
+        val ctx = context.applicationContext
+        try {
+            val intent = if (isInstalled(ctx)) {
+                ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+                    ?: android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(DOWNLOAD_URL))
+            } else {
+                android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(DOWNLOAD_URL))
+            }
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not open Shizuku setup", t)
+        }
+    }
+
+    /** Android still requires the user to enable and pair Wireless debugging manually. */
+    fun openWirelessDebugging(context: Context) {
+        try {
+            context.startActivity(
+                android.content.Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not open wireless debugging settings", t)
         }
     }
 

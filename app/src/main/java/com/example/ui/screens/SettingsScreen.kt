@@ -487,21 +487,20 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         when (readiness) {
                             com.example.shizuku.ShizukuAudioBridge.Readiness.NOT_INSTALLED -> TextButton(onClick = {
-                                shizukuCtx.startActivity(
-                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(com.example.shizuku.ShizukuAudioBridge.DOWNLOAD_URL))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }) { Text(tr(lang, "تحميل Shizuku", "Download Shizuku")) }
+                                com.example.shizuku.ShizukuAudioBridge.openSetup(shizukuCtx)
+                            }) { Text(tr(lang, "إعداد Shizuku", "Set up Shizuku")) }
                             com.example.shizuku.ShizukuAudioBridge.Readiness.NOT_RUNNING -> TextButton(onClick = {
-                                shizukuCtx.packageManager
-                                    .getLaunchIntentForPackage(com.example.shizuku.ShizukuAudioBridge.SHIZUKU_PACKAGE)
-                                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    ?.let { shizukuCtx.startActivity(it) }
-                            }) { Text(tr(lang, "فتح Shizuku", "Open Shizuku")) }
+                                com.example.shizuku.ShizukuAudioBridge.openSetup(shizukuCtx)
+                            }) { Text(tr(lang, "إعداد Shizuku", "Set up Shizuku")) }
                             com.example.shizuku.ShizukuAudioBridge.Readiness.NEEDS_PERMISSION -> TextButton(onClick = {
                                 com.example.shizuku.ShizukuAudioBridge.requestPermission()
                             }) { Text(tr(lang, "منح الصلاحية", "Grant permission")) }
                             else -> {}
+                        }
+                        if (readiness == com.example.shizuku.ShizukuAudioBridge.Readiness.NOT_RUNNING) {
+                            TextButton(onClick = {
+                                com.example.shizuku.ShizukuAudioBridge.openWirelessDebugging(shizukuCtx)
+                            }) { Text(tr(lang, "فتح التصحيح اللاسلكي", "Open Wireless debugging")) }
                         }
                         TextButton(onClick = { com.example.shizuku.ShizukuAudioBridge.refresh() }) {
                             Text(tr(lang, "تحقق مرة أخرى", "Check again"))
