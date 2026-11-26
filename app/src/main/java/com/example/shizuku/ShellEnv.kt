@@ -21,7 +21,7 @@ internal class ShellContext(base: Context?) : ContextWrapper(base) {
     override fun getPackageName(): String = ShellEnv.PACKAGE_NAME
 
     // Hidden in the public SDK; it still overrides Context#getOpPackageName at runtime.
-    fun getOpPackageName(): String = ShellEnv.PACKAGE_NAME
+    override fun getOpPackageName(): String = ShellEnv.PACKAGE_NAME
 
     override fun getAttributionSource(): AttributionSource {
         val builder = AttributionSource.Builder(Process.SHELL_UID)
