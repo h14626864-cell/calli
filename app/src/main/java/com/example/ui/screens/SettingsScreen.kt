@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -445,6 +446,68 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.labelSmall,
                     color = glass.subtleText
                 )
+            }
+        }
+
+        // Far-end call audio through Shizuku (clean caller audio, no speakerphone needed)
+        run {
+            val shizukuCtx = LocalContext.current
+            val readiness by com.example.shizuku.ShizukuAudioBridge.readinessFlow.collectAsState()
+            LaunchedEffect(Unit) {
+                com.example.shizuku.ShizukuAudioBridge.init(shizukuCtx)
+                com.example.shizuku.ShizukuAudioBridge.refresh()
+            }
+            val ready = readiness == com.example.shizuku.ShizukuAudioBridge.Readiness.READY
+            LiquidGlassCard(
+                cornerRadius = 24.dp,
+                accentTint = if (ready) glass.safe else glass.danger,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.PhoneInTalk, contentDescription = null, tint = if (ready) glass.safe else glass.danger, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = tr(lang, "سماع صوت الطرف الآخر (Shizuku)", "Hear the other caller (Shizuku)"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = when (readiness) {
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.READY -> tr(lang, "جاهز: أمان سيسمع صوت الطرف الآخر مباشرة بدون مكبر الصوت.", "Ready: Aman will hear the caller directly, no speakerphone needed.")
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.NEEDS_PERMISSION -> tr(lang, "Shizuku شغّال. اضغط «منح الصلاحية» ووافق على الطلب.", "Shizuku is running. Tap Grant permission and approve.")
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.NOT_RUNNING -> tr(lang, "Shizuku مثبّت لكنه غير شغّال. افتحه واختر «بدء عبر التصحيح اللاسلكي» (Wireless debugging)، وكرّر ذلك بعد كل إعادة تشغيل للموبايل.", "Shizuku is installed but not running. Open it and start via Wireless debugging; repeat after every reboot.")
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.NOT_INSTALLED -> tr(lang, "أندرويد يمنع التطبيقات من سماع المكالمة. حمّل Shizuku (تطبيق مساعد مجاني) ليسمح لأمان بسماع صوت الطرف الآخر. بدونه سيعمل أمان بمكبر الصوت والمايك وقد لا يسمع شيئاً.", "Android blocks apps from hearing calls. Install Shizuku (a free helper app) so Aman can hear the caller. Without it Aman falls back to speakerphone + mic and may hear nothing.")
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.UNSUPPORTED -> tr(lang, "هذه الميزة تتطلب أندرويد 11 أو أحدث.", "This needs Android 11 or newer.")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = glass.subtleText
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        when (readiness) {
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.NOT_INSTALLED -> TextButton(onClick = {
+                                shizukuCtx.startActivity(
+                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(com.example.shizuku.ShizukuAudioBridge.DOWNLOAD_URL))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }) { Text(tr(lang, "تحميل Shizuku", "Download Shizuku")) }
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.NOT_RUNNING -> TextButton(onClick = {
+                                shizukuCtx.packageManager
+                                    .getLaunchIntentForPackage(com.example.shizuku.ShizukuAudioBridge.SHIZUKU_PACKAGE)
+                                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    ?.let { shizukuCtx.startActivity(it) }
+                            }) { Text(tr(lang, "فتح Shizuku", "Open Shizuku")) }
+                            com.example.shizuku.ShizukuAudioBridge.Readiness.NEEDS_PERMISSION -> TextButton(onClick = {
+                                com.example.shizuku.ShizukuAudioBridge.requestPermission()
+                            }) { Text(tr(lang, "منح الصلاحية", "Grant permission")) }
+                            else -> {}
+                        }
+                        TextButton(onClick = { com.example.shizuku.ShizukuAudioBridge.refresh() }) {
+                            Text(tr(lang, "تحقق مرة أخرى", "Check again"))
+                        }
+                    }
+                }
             }
         }
 

@@ -93,6 +93,7 @@ class CallProtectionService : Service() {
     private var captureJob: Job? = null
     private var notificationObserverJob: Job? = null
     private var openedRecorder: OpenedAudioRecorder? = null
+    private var farEndStream: com.example.shizuku.ShizukuAudioBridge.FarEndStream? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -148,10 +149,22 @@ class CallProtectionService : Service() {
     private fun startContinuousChunkCapture() {
         captureJob?.cancel()
         captureJob = serviceScope.launch {
-            // The remote caller must be audible to the handset microphone for
+            val pipeline = resolvePipeline()
+            // Preferred path: far-end call audio through Shizuku (clean, no speakerphone needed).
+            val farEnd = try {
+                com.example.shizuku.ShizukuAudioBridge.openFarEndStream(applicationContext)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Far-end capture unavailable", t)
+                null
+            }
+            if (farEnd != null) {
+                farEndStream = farEnd
+                runFarEndCapture(pipeline, farEnd)
+                return@launch
+            }
+            // Fallback: the remote caller must be audible to the handset microphone for
             // Modulate and the local voice matcher to analyze the call.
             TelecomCallBridge.forceAnalysisAudio()
-            val pipeline = resolvePipeline()
             var sourceIndex = 0
             var recorder = MicCaptureController.openRecorder(
                 attachHardwareEffects = false, // Raw audio path: no NoiseSuppressor, no AEC, no AGC
@@ -298,11 +311,65 @@ class CallProtectionService : Service() {
         }
     }
 
+    /** Reads clean far-end PCM16 (16 kHz mono) from the Shizuku service and feeds the same 5 s chunk pipeline. */
+    private suspend fun runFarEndCapture(
+        pipeline: LiveCallPipeline,
+        stream: com.example.shizuku.ShizukuAudioBridge.FarEndStream
+    ) {
+        pipeline.updateAudioSourceLabel("FAR_END ${stream.label}")
+        pipeline.updateSpeakerState(true)
+        val chunkSamples = MicCaptureController.SAMPLE_RATE * 5
+        val chunkBuffer = ShortArray(chunkSamples)
+        val frameBytes = ByteArray(1600 * 2)
+        var offset = 0
+        var chunkIndex = 0
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val input = stream.input
+                while (isActive) {
+                    var filled = 0
+                    while (filled < frameBytes.size) {
+                        val n = input.read(frameBytes, filled, frameBytes.size - filled)
+                        if (n < 0) return@withContext
+                        filled += n
+                    }
+                    var sumSq = 0.0
+                    for (i in 0 until 1600) {
+                        val s = ((frameBytes[2 * i + 1].toInt() shl 8) or (frameBytes[2 * i].toInt() and 0xFF)).toShort()
+                        chunkBuffer[offset++] = s
+                        val norm = s / 32768.0
+                        sumSq += norm * norm
+                        if (offset >= chunkSamples) {
+                            val completed = chunkBuffer.copyOf()
+                            offset = 0
+                            pipeline.submitChunk(
+                                RawAudioChunk(
+                                    chunkIndex = chunkIndex,
+                                    timestampSec = chunkIndex * 5,
+                                    pcm16 = completed
+                                )
+                            )
+                            chunkIndex++
+                        }
+                    }
+                    val rms = sqrt(sumSq / 1600).toFloat()
+                    pipeline.pushLiveAmplitude((rms * 4.8f).coerceIn(0.06f, 1f))
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Far-end capture ended: ${t.message}")
+        } finally {
+            stream.close()
+        }
+    }
+
     private fun stopCaptureAndSelf() {
         captureJob?.cancel()
         notificationObserverJob?.cancel()
         openedRecorder?.releaseSafely()
         openedRecorder = null
+        farEndStream?.close()
+        farEndStream = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -314,6 +381,8 @@ class CallProtectionService : Service() {
 
     override fun onDestroy() {
         openedRecorder?.releaseSafely()
+        farEndStream?.close()
+        farEndStream = null
         serviceScope.cancel()
         super.onDestroy()
     }

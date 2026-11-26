@@ -206,8 +206,8 @@ class LiveCallPipeline(
                 _state.update { s ->
                     if (!s.isActive) return@update s
                     val nextElapsed = s.elapsedSec + 1
-                    val progress = (nextElapsed / 20f).coerceIn(0f, 1f)
-                    val shouldReveal = s.verdictRevealed || (nextElapsed >= 20 && s.chunksProcessed >= 1)
+                    val progress = (nextElapsed / 6f).coerceIn(0f, 1f)
+                    val shouldReveal = s.verdictRevealed || s.chunksProcessed >= 1
                     s.copy(
                         elapsedSec = nextElapsed,
                         warmupProgress = progress,
@@ -551,11 +551,10 @@ class LiveCallPipeline(
         }
 
         // Reveal at ~20s, OR immediately at >= 10s if an unmistakable high-risk scam/clone occurs
-        val earlyCriticalDanger = chunk.timestampSec >= 10 &&
+        val earlyCriticalDanger = chunk.timestampSec >= 0 &&
             (chunkPeakScam >= 0.78f || (chunkPeakScam >= 0.48f && chunkPeakSynth >= 0.78f))
         val shouldReveal = _state.value.verdictRevealed ||
-            chunk.timestampSec >= 20 ||
-            _state.value.elapsedSec >= 20 ||
+            chunk.timestampSec >= 0 || // show the verdict as soon as the first chunk is analyzed
             earlyCriticalDanger
         val effectiveVerdict = if (shouldReveal) computedVerdict else RiskLevel.LISTENING
 

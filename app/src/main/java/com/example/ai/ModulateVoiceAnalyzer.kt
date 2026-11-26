@@ -46,7 +46,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
     companion object {
         private const val TAG = "ModulateVoiceAnalyzer"
         private const val ENDPOINT = "wss://platform.modulate.ai/api/velma-2-synthetic-voice-detection-streaming"
-        private const val CONNECT_TIMEOUT_MS = 8_000L
+        private const val CONNECT_TIMEOUT_MS = 20_000L
         private const val RESULT_TIMEOUT_MS = 9_000L
     }
 
@@ -60,6 +60,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
     private var socket: WebSocket? = null
     private var connected: CompletableDeferred<Unit>? = null
     private var sessionOpen = false
+    @Volatile private var lastFailure: String = ""
 
     private data class ModulateFrame(
         val verdict: String,
@@ -108,6 +109,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    lastFailure = "${response?.code ?: ""} ${t.javaClass.simpleName}: ${t.message ?: ""}".trim()
                     if (!opened.isCompleted) opened.completeExceptionally(t)
                     resultChannel.trySend(ModulateFrame("error", 0f, 0, 0))
                     sessionOpen = false
@@ -122,14 +124,18 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         return try {
             withTimeoutOrNull(CONNECT_TIMEOUT_MS) { opened.await() }
                 ?.let { null }
-                ?: ModulateAnalysisOutcome.Unavailable(
-                    "تعذر فتح اتصال Modulate",
-                    "Could not open Modulate streaming connection"
-                )
+                ?: run {
+                    socket?.cancel()
+                    ModulateAnalysisOutcome.Unavailable(
+                        "تعذر فتح اتصال Modulate (لا يوجد رد خلال 20 ثانية — تحقق من الإنترنت)",
+                        "Could not open Modulate connection (no response in 20s)"
+                    )
+                }
         } catch (e: Exception) {
+            val rejected = lastFailure.startsWith("401") || lastFailure.startsWith("403")
             ModulateAnalysisOutcome.Unavailable(
-                "تعذر الاتصال بخدمة Modulate",
-                "Modulate connection failed"
+                if (rejected) "مفتاح Modulate مرفوض ($lastFailure)" else "تعذر الاتصال بخدمة Modulate: $lastFailure",
+                if (rejected) "Modulate rejected the API key ($lastFailure)" else "Modulate connection failed: $lastFailure"
             )
         }
     }
