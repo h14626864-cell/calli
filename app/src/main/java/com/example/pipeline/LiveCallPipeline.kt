@@ -493,8 +493,7 @@ class LiveCallPipeline(
             detectorRollingScore = rollingDetectorScore,
             calibratedThreshold = calibratedThreshold,
             sensitivity = currentSettings.sensitivity,
-            aiUnavailable = aiUnavailable,
-            aiAnalyzing = aiAnalyzingNow
+            aiUnavailable = aiUnavailable
         )
         val avgSynth = fusion.combinedSyntheticIndicator
         val fusedRisk = fusion.fusedRiskScore
@@ -601,6 +600,7 @@ class LiveCallPipeline(
                 warningBannerAr = noisyWarningAr ?: aiBannerAr,
                 warningBannerEn = noisyWarningEn ?: aiBannerEn,
                 chunksProcessed = s.chunksProcessed + 1,
+                aiAnalyzing = aiAnalyzingNow,
                 aiUnavailableNotice = aiUnavailable,
                 activeAntiSpoofEngine = antiSpoofDetector.engineName,
                 antiSpoofModelLoaded = antiSpoofDetector.isModelLoaded,
