@@ -5,9 +5,11 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.BuildConfig
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,6 +18,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.TimeUnit
 
 /**
@@ -24,6 +28,10 @@ import java.util.concurrent.TimeUnit
  * One WebSocket is kept for the complete call. Raw 16 kHz mono PCM is streamed
  * continuously; Modulate buffers internally and returns 4-second analysis
  * windows as soon as they are ready. No generative-AI path is involved.
+ *
+ * Diagnostics (v4.1): every failure now names the exact stage that broke -
+ * missing key, no data connection, DNS/TCP blocked, TLS rejected, HTTP status,
+ * or an error frame sent by the server - instead of one generic message.
  */
 data class ModulateChunkResult(
     val syntheticProbability: Float,
@@ -45,9 +53,12 @@ sealed interface ModulateAnalysisOutcome {
 class ModulateVoiceAnalyzer(private val context: Context) {
     companion object {
         private const val TAG = "ModulateVoiceAnalyzer"
-        private const val ENDPOINT = "wss://platform.modulate.ai/api/velma-2-synthetic-voice-detection-streaming"
+        private const val HOST = "platform.modulate.ai"
+        private const val PORT = 443
+        private const val ENDPOINT = "wss://$HOST/api/velma-2-synthetic-voice-detection-streaming"
         private const val CONNECT_TIMEOUT_MS = 20_000L
         private const val RESULT_TIMEOUT_MS = 9_000L
+        private const val CONNECT_ATTEMPTS = 2
     }
 
     private val client = OkHttpClient.Builder()
@@ -69,6 +80,9 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         val endMs: Long
     )
 
+    /** Last transport/server failure in plain text, for the in-app banner and logs. */
+    fun lastFailureText(): String = lastFailure
+
     fun isNetworkAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
@@ -81,21 +95,59 @@ class ModulateVoiceAnalyzer(private val context: Context) {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
+    /** DNS + TCP reachability probe, so "no data" and "network blocks Modulate" are told apart. */
+    private suspend fun probeTcp(): String? = withContext(Dispatchers.IO) {
+        try {
+            Socket().use { probe ->
+                probe.connect(InetSocketAddress(HOST, PORT), 6_000)
+            }
+            null
+        } catch (t: Throwable) {
+            val detail = t.message ?: t.javaClass.simpleName
+            "DNS/TCP to $HOST:$PORT failed ($detail)"
+        }
+    }
+
     suspend fun startSession(): ModulateAnalysisOutcome? {
         if (sessionOpen) return null
         val key = BuildConfig.MODULATE_API_KEY.trim()
         if (key.isBlank()) {
             return ModulateAnalysisOutcome.Unavailable(
-                "مفتاح Modulate غير مضبوط — أضفه في إعدادات البناء",
-                "Modulate API key is not configured"
+                "مفتاح Modulate غير مضبوط داخل التطبيق — أضفه في ملف .env وأعد بناء الـAPK",
+                "Modulate API key is not configured in this build"
             )
         }
         if (!isNetworkAvailable()) {
             return ModulateAnalysisOutcome.Unavailable(
-                "لا يوجد اتصال بالإنترنت — لا يمكن تشغيل تحليل Modulate",
-                "No internet connection for Modulate analysis"
+                "لا يوجد اتصال بيانات على الجهاز الآن — شغّل الواي فاي أو الداتا ثم أعد المحاولة",
+                "No data connection on this device right now"
             )
         }
+        val tcpIssue = probeTcp()
+        if (tcpIssue != null) {
+            lastFailure = tcpIssue
+            return ModulateAnalysisOutcome.Unavailable(
+                "تعذر الوصول لخادم Modulate من شبكتك: $tcpIssue — جرّب شبكة أخرى أو أوقف الـVPN/الـPrivate DNS",
+                "Cannot reach the Modulate server from this network: $tcpIssue"
+            )
+        }
+        var lastOutcome: ModulateAnalysisOutcome? = null
+        var attempt = 1
+        while (attempt <= CONNECT_ATTEMPTS) {
+            val outcome = connectOnce(key)
+            if (outcome == null) return null
+            lastOutcome = outcome
+            attempt++
+            if (attempt <= CONNECT_ATTEMPTS) {
+                Log.w(TAG, "Modulate connect attempt failed, retrying: $lastFailure")
+                delay(800L)
+            }
+        }
+        return lastOutcome
+    }
+
+    /** One connection attempt. Returns null when the socket opened, or the failure to report. */
+    private suspend fun connectOnce(key: String): ModulateAnalysisOutcome? {
         val opened = CompletableDeferred<Unit>()
         connected = opened
         val url = "$ENDPOINT?api_key=${java.net.URLEncoder.encode(key, "UTF-8")}" +
@@ -117,7 +169,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                     if (!opened.isCompleted) opened.completeExceptionally(t)
                     resultChannel.trySend(ModulateFrame("error", 0f, 0, 0))
                     sessionOpen = false
-                    Log.e(TAG, "Modulate WebSocket failure", t)
+                    Log.e(TAG, "Modulate WebSocket failure: $lastFailure", t)
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -143,14 +195,17 @@ class ModulateVoiceAnalyzer(private val context: Context) {
             val rejected = lastFailure.startsWith("401") || lastFailure.startsWith("403")
             val tlsFailure = lastFailure.contains("SSL", ignoreCase = true) ||
                 lastFailure.contains("certificate", ignoreCase = true)
+            val serverError = lastFailure.startsWith("server:")
             ModulateAnalysisOutcome.Unavailable(
                 when {
                     rejected -> "مفتاح Modulate مرفوض ($lastFailure)"
+                    serverError -> "خادم Modulate رفض الجلسة: ${lastFailure.removePrefix("server:").trim()}"
                     tlsFailure -> "فشل أمان الاتصال بخدمة Modulate (TLS/شهادة). تحقق من التاريخ والوقت، وVPN أو Private DNS، ثم أعد المحاولة. ($lastFailure)"
                     else -> "تعذر الاتصال بخدمة Modulate: $lastFailure"
                 },
                 when {
                     rejected -> "Modulate rejected the API key ($lastFailure)"
+                    serverError -> "Modulate rejected the session: ${lastFailure.removePrefix("server:").trim()}"
                     tlsFailure -> "Secure TLS connection to Modulate failed. Check date/time, VPN or Private DNS, then retry. ($lastFailure)"
                     else -> "Modulate connection failed: $lastFailure"
                 }
@@ -185,10 +240,16 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 "لم تصل نتيجة Modulate في الوقت المتوقع",
                 "Modulate analysis timed out"
             )
-        if (frame.verdict == "error") {
+        if (frame.verdict.startsWith("error")) {
+            val detail = frame.verdict.removePrefix("error:").trim()
+            val shown = if (detail.isBlank() || detail == "error") {
+                lastFailure.ifBlank { "streaming error" }
+            } else {
+                detail
+            }
             return ModulateAnalysisOutcome.Unavailable(
-                "حدث خطأ في تحليل Modulate",
-                "Modulate returned a streaming error"
+                "خادم Modulate أرجع خطأ: $shown",
+                "Modulate server error: $shown"
             )
         }
         val synthetic = when (frame.verdict) {
@@ -222,7 +283,15 @@ class ModulateVoiceAnalyzer(private val context: Context) {
     private fun parseMessage(text: String) {
         try {
             val obj = JSONObject(text)
-            if (obj.optString("type") != "frame") return
+            val type = obj.optString("type")
+            if (type == "error") {
+                val message = obj.optString("error", "unknown error")
+                lastFailure = "server: $message"
+                Log.e(TAG, "Modulate server error frame: $message")
+                resultChannel.trySend(ModulateFrame("error:$message", 0f, 0, 0))
+                return
+            }
+            if (type != "frame") return
             val frame = obj.optJSONObject("frame") ?: return
             resultChannel.trySend(
                 ModulateFrame(
