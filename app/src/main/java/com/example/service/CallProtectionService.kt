@@ -150,7 +150,20 @@ class CallProtectionService : Service() {
         captureJob?.cancel()
         captureJob = serviceScope.launch {
             val pipeline = resolvePipeline()
-            // Preferred path: far-end call audio through Shizuku (clean, no speakerphone needed).
+            // Preferred path 1: root. su + app_process recorder streams the call downlink
+            // straight into the app, with no second app installed and no speakerphone.
+            val rootStream = try {
+                com.example.shizuku.RootFarEndCapture.open(applicationContext)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Root far-end capture unavailable", t)
+                null
+            }
+            if (rootStream != null) {
+                farEndStream = rootStream
+                runFarEndCapture(pipeline, rootStream)
+                return@launch
+            }
+            // Preferred path 2: far-end call audio through Shizuku (clean, no speakerphone needed).
             val farEnd = try {
                 com.example.shizuku.ShizukuAudioBridge.openFarEndStream(applicationContext)
             } catch (t: Throwable) {
@@ -166,10 +179,10 @@ class CallProtectionService : Service() {
             // Modulate and the local voice matcher to analyze the call.
             TelecomCallBridge.forceAnalysisAudio()
             var sourceIndex = 0
-            var recorder = MicCaptureController.openRecorder(
+            var recorder = MicCaptureController.openAudibleRecorder(
                 attachHardwareEffects = false, // Raw audio path: no NoiseSuppressor, no AEC, no AGC
                 attachEchoCanceler = false,
-                startCandidateIndex = sourceIndex
+                includeCallSources = true
             )
             if (recorder == null) {
                 Log.e(TAG, "Unable to initialize AudioRecord in CallProtectionService")
