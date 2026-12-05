@@ -60,8 +60,6 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         private const val RESULT_TIMEOUT_MS = 9_000L
         /** How long one chunk waits for a frame before giving up for this chunk. */
         private const val FRAME_WAIT_MS = 2_000L
-        /** The server needs about 10 s of audio before it sends its first frame. */
-        private const val WARMUP_MS = 12_000L
         private const val CONNECT_ATTEMPTS = 2
     }
 
@@ -277,22 +275,49 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         }
 
         if (collected.isEmpty()) {
-            // Nothing yet. In the first seconds of a call that is normal, not a failure:
-            // report "no verdict for this chunk" so the call UI stays quiet and keeps
-            // streaming. Only a real silence after the warmup window is an error.
-            return if (sessionAudioMs <= WARMUP_MS) {
-                ModulateAnalysisOutcome.Success(
-                    ModulateChunkResult(syntheticProbability = 0f, audioQualityIssue = "SILENT")
-                )
-            } else {
-                ModulateAnalysisOutcome.Unavailable(
-                    "لم تصل نتيجة Modulate في الوقت المتوقع",
-                    "Modulate analysis timed out"
-                )
-            }
+            // No verdict yet is not a failure. The server answers when it is ready and can
+            // take much longer than one chunk, so keep the stream open and stay in the
+            // "analyzing" state for as long as the call runs.
+            return ModulateAnalysisOutcome.Success(
+                ModulateChunkResult(syntheticProbability = 0f, audioQualityIssue = "SILENT")
+            )
         }
 
-        // Frames are cumulative windows: the newest one is the current estimate.
+        return ModulateAnalysisOutcome.Success(aggregateFrames(collected))
+    }
+
+    /**
+     * Sends end-of-audio and waits for the verdicts the server still owes, so a call that
+     * ends before the first frame arrives still gets its result. Returns null when nothing
+     * usable came back. Does not close the socket; the caller does that.
+     */
+    suspend fun finishSession(maxWaitMs: Long = 15_000L): ModulateChunkResult? {
+        if (!sessionOpen) return null
+        socket?.send("")
+        val collected = ArrayList<ModulateFrame>()
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (true) {
+            val ready = resultChannel.tryReceive().getOrNull()
+            if (ready != null) {
+                collected.add(ready)
+                continue
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) break
+            val next = withTimeoutOrNull(minOf(remaining, 500L)) { resultChannel.receive() }
+            if (next != null) {
+                collected.add(next)
+                continue
+            }
+            if (collected.isNotEmpty()) break
+        }
+        val usable = collected.filter { !it.verdict.startsWith("error") }
+        if (usable.isEmpty()) return null
+        return aggregateFrames(usable)
+    }
+
+    /** Frames are cumulative windows: the newest one is the current estimate. */
+    private fun aggregateFrames(collected: List<ModulateFrame>): ModulateChunkResult {
         val newest = collected.last()
         val peakSynthetic = collected.maxOf { frame ->
             when (frame.verdict) {
@@ -318,15 +343,13 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         } else {
             emptyList()
         }
-        return ModulateAnalysisOutcome.Success(
-            ModulateChunkResult(
-                syntheticProbability = synthetic,
-                reasonsAr = noteAr,
-                reasonsEn = noteEn,
-                notesAr = noteAr,
-                notesEn = noteEn,
-                audioQualityIssue = if (onlyNoContent) "SILENT" else "NONE"
-            )
+        return ModulateChunkResult(
+            syntheticProbability = synthetic,
+            reasonsAr = noteAr,
+            reasonsEn = noteEn,
+            notesAr = noteAr,
+            notesEn = noteEn,
+            audioQualityIssue = if (onlyNoContent) "SILENT" else "NONE"
         )
     }
 
