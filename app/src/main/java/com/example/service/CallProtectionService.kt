@@ -190,6 +190,15 @@ class CallProtectionService : Service() {
             }
             openedRecorder = recorder
             pipeline.updateAudioSourceLabel(recorder.sourceLabel)
+            val shizukuState = com.example.shizuku.ShizukuAudioBridge.readinessFlow.value
+            if (shizukuState != com.example.shizuku.ShizukuAudioBridge.Readiness.READY) {
+                pipeline.reportCaptureProblem(
+                    "أمان بيسمع من المايك دلوقتي لأن صوت المكالمة مش متاح: Shizuku " + shizukuState.name +
+                        " — امنح الصلاحية من الإعدادات ليسمع أمان صوت الطرف الآخر مباشرة",
+                    "Aman is listening through the microphone because call audio is not available: Shizuku " + shizukuState.name +
+                        " - grant it in Settings so Aman can hear the caller directly"
+                )
+            }
 
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             @Suppress("DEPRECATION")
@@ -330,7 +339,10 @@ class CallProtectionService : Service() {
         stream: com.example.shizuku.ShizukuAudioBridge.FarEndStream
     ) {
         pipeline.updateAudioSourceLabel("FAR_END ${stream.label}")
+        pipeline.clearCaptureProblem()
         pipeline.updateSpeakerState(true)
+        var silentFrames = 0
+        var warnedNoAudio = false
         val chunkSamples = MicCaptureController.SAMPLE_RATE * 5
         val chunkBuffer = ShortArray(chunkSamples)
         val frameBytes = ByteArray(1600 * 2)
@@ -343,7 +355,15 @@ class CallProtectionService : Service() {
                     var filled = 0
                     while (filled < frameBytes.size) {
                         val n = input.read(frameBytes, filled, frameBytes.size - filled)
-                        if (n < 0) return@withContext
+                        if (n < 0) {
+                            if (captureJob?.isActive == true) {
+                                pipeline.reportCaptureProblem(
+                                    "انقطع التقاط صوت الطرف الآخر عبر Shizuku — التحليل اتوقف",
+                                    "Far-end capture through Shizuku stopped - analysis stopped"
+                                )
+                            }
+                            return@withContext
+                        }
                         filled += n
                     }
                     var sumSq = 0.0
@@ -367,10 +387,24 @@ class CallProtectionService : Service() {
                     }
                     val rms = sqrt(sumSq / 1600).toFloat()
                     pipeline.pushLiveAmplitude((rms * 4.8f).coerceIn(0.06f, 1f))
+                    if (rms < 0.004f) silentFrames++ else silentFrames = 0
+                    if (!warnedNoAudio && silentFrames >= 100) {
+                        warnedNoAudio = true
+                        pipeline.reportCaptureProblem(
+                            "Shizuku شغّال لكن مفيش صوت واصل من المكالمة — اتأكد إن Shizuku لسه شغّال وإن الصلاحية متاحة لأمان",
+                            "Shizuku is running but no call audio is arriving - check that Shizuku is still running and that Aman still has the grant"
+                        )
+                    }
                 }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Far-end capture ended: ${t.message}")
+            if (captureJob?.isActive == true) {
+                pipeline.reportCaptureProblem(
+                    "تعذر التقاط صوت الطرف الآخر عبر Shizuku: ${t.message ?: "خطأ غير معروف"}",
+                    "Shizuku far-end capture failed: ${t.message ?: "unknown error"}"
+                )
+            }
         } finally {
             stream.close()
         }
