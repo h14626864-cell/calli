@@ -50,6 +50,14 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
 
+      - name: Decode bundled ONNX model
+        run: |
+          cd app/src/main/assets/models
+          cat onnxpart_0.b64 onnxpart_1.b64 onnxpart_2.b64 onnxpart_3.b64 | tr -d '\n' | base64 -d > antispoof.onnx
+          rm -f onnxpart_*.b64 antispoof.onnx.b64
+          ls -l antispoof.onnx
+          test "$(wc -c < antispoof.onnx)" -eq 628356
+
       - name: Build debug APK
         run: gradle :app:assembleDebug --no-daemon
 
