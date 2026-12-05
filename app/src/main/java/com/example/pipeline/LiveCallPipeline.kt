@@ -187,6 +187,7 @@ class LiveCallPipeline(
             elapsedSec = 0,
             warmupProgress = 0f,
             verdictRevealed = false,
+            aiAnalyzing = true,
             riskLevel = RiskLevel.LISTENING,
             activeDenoiserEngine = denoiser.engineName,
             activeVerifierEngine = verifier.engineName,
@@ -247,37 +248,13 @@ class LiveCallPipeline(
 
     suspend fun stopSessionAndSave(): CallRecordEntity? {
         val snapshot = _state.value
-        // Let the server hand over the verdicts it still owes before the stream closes, so a
-        // call that ends before the first frame arrives still gets its result saved in Recents.
-        val lateResult = try {
-            modulateAnalyzer.finishSession()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Late Modulate verdict could not be collected", e)
-            null
-        }
         stopJobsOnly()
         _state.update { it.copy(isActive = false) }
 
         if (!snapshot.isActive && snapshot.elapsedSec < 2) return null
 
-        val lateSyntheticPct = lateResult
-            ?.takeIf { it.audioQualityIssue != "SILENT" }
-            ?.syntheticProbability
-            ?.times(100f)
-            ?.roundToInt()
-        val lateSaysSynthetic = lateSyntheticPct != null && lateSyntheticPct >= 60
-        val finalVerdict = when {
-            lateSaysSynthetic -> RiskLevel.DANGER
-            snapshot.verdictRevealed -> snapshot.riskLevel
-            else -> RiskLevel.SAFE
-        }
-        val finalConfidence = when {
-            lateSaysSynthetic -> (lateSyntheticPct ?: 60).coerceIn(60, 99)
-            snapshot.verdictRevealed -> snapshot.confidencePercent
-            else -> 45
-        }
+        val finalVerdict = if (snapshot.verdictRevealed) snapshot.riskLevel else RiskLevel.SAFE
+        val finalConfidence = if (snapshot.verdictRevealed) snapshot.confidencePercent else 45
 
         val entity = CallRecordEntity(
             contactName = snapshot.contactName.ifBlank { snapshot.phoneNumber.ifBlank { "غير معروف" } },
@@ -288,7 +265,7 @@ class LiveCallPipeline(
             finalVerdict = finalVerdict.name,
             finalConfidence = finalConfidence,
             speakerSimilarity = snapshot.speakerSimilarityPercent,
-            syntheticPercent = lateSyntheticPct ?: snapshot.syntheticPercent,
+            syntheticPercent = snapshot.syntheticPercent,
             scamPercent = snapshot.scamPercent,
             highestRiskTimestampSec = highestRiskMoment?.timestampSec,
             highestRiskScore = highestRiskMoment?.riskScore,
@@ -372,6 +349,7 @@ class LiveCallPipeline(
 
         // 5. Modulate streaming synthetic-voice analysis on the live call audio
         var aiUnavailable = false
+        var aiAnalyzingNow = _state.value.aiAnalyzing
         var aiBannerAr: String? = null
         var aiBannerEn: String? = null
         val newReasonsAr = mutableListOf<String>()
@@ -389,6 +367,7 @@ class LiveCallPipeline(
             ) {
                 is ModulateAnalysisOutcome.Success -> {
                     val res = outcome.result
+                    aiAnalyzingNow = res.awaitingFirstFrame
                     rollingSummary = res.updatedSummary.ifBlank { rollingSummary }
 
                     // Deterministic Arabic/English transcript scam phrase cross-check
@@ -455,6 +434,7 @@ class LiveCallPipeline(
                 }
                 is ModulateAnalysisOutcome.Unavailable -> {
                     aiUnavailable = true
+                    aiAnalyzingNow = false
                     aiBannerAr = outcome.reasonAr
                     aiBannerEn = outcome.reasonEn
                     if (probeProfile.voicedDurationSec >= 1.2f) {
@@ -464,6 +444,7 @@ class LiveCallPipeline(
             }
         } else {
             aiUnavailable = true
+            aiAnalyzingNow = false
             aiBannerAr = "التحليل السحابي متوقف — التحليل الصوتي المحلي نشط"
             aiBannerEn = "Cloud AI paused — local voice analysis active"
             if (probeProfile.voicedDurationSec >= 1.2f) {
@@ -512,7 +493,8 @@ class LiveCallPipeline(
             detectorRollingScore = rollingDetectorScore,
             calibratedThreshold = calibratedThreshold,
             sensitivity = currentSettings.sensitivity,
-            aiUnavailable = aiUnavailable
+            aiUnavailable = aiUnavailable,
+            aiAnalyzing = aiAnalyzingNow
         )
         val avgSynth = fusion.combinedSyntheticIndicator
         val fusedRisk = fusion.fusedRiskScore
