@@ -58,6 +58,10 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         private const val ENDPOINT = "wss://$HOST/api/velma-2-synthetic-voice-detection-streaming"
         private const val CONNECT_TIMEOUT_MS = 20_000L
         private const val RESULT_TIMEOUT_MS = 9_000L
+        /** How long one chunk waits for a frame before giving up for this chunk. */
+        private const val FRAME_WAIT_MS = 2_000L
+        /** The server needs about 10 s of audio before it sends its first frame. */
+        private const val WARMUP_MS = 12_000L
         private const val CONNECT_ATTEMPTS = 2
     }
 
@@ -72,6 +76,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
     private var connected: CompletableDeferred<Unit>? = null
     private var sessionOpen = false
     @Volatile private var lastFailure: String = ""
+    private var sessionAudioMs = 0L
 
     private data class ModulateFrame(
         val verdict: String,
@@ -157,6 +162,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     sessionOpen = true
+                    sessionAudioMs = 0L
                     opened.complete(Unit)
                 }
 
@@ -235,13 +241,30 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 "Modulate stream is disconnected"
             )
         }
-        val frame = withTimeoutOrNull(RESULT_TIMEOUT_MS) { resultChannel.receive() }
-            ?: return ModulateAnalysisOutcome.Unavailable(
-                "لم تصل نتيجة Modulate في الوقت المتوقع",
-                "Modulate analysis timed out"
-            )
-        if (frame.verdict.startsWith("error")) {
-            val detail = frame.verdict.removePrefix("error:").trim()
+        sessionAudioMs += bytes.size / 32L // 16 kHz * 2 bytes per sample
+
+        // The server answers in cumulative windows and runs ~25 s behind the audio it
+        // receives, so take every frame that is already waiting instead of demanding
+        // exactly one frame per chunk. That demand was why the first chunk always
+        // failed and the whole call was reported as "Modulate unavailable".
+        val collected = ArrayList<ModulateFrame>()
+        val deadline = System.currentTimeMillis() + FRAME_WAIT_MS
+        while (true) {
+            val ready = resultChannel.tryReceive().getOrNull()
+            if (ready != null) {
+                collected.add(ready)
+                continue
+            }
+            if (collected.isNotEmpty()) break
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) break
+            val next = withTimeoutOrNull(minOf(remaining, 250L)) { resultChannel.receive() }
+            if (next != null) collected.add(next)
+        }
+
+        val errorFrame = collected.firstOrNull { it.verdict.startsWith("error") }
+        if (errorFrame != null) {
+            val detail = errorFrame.verdict.removePrefix("error:").trim()
             val shown = if (detail.isBlank() || detail == "error") {
                 lastFailure.ifBlank { "streaming error" }
             } else {
@@ -252,13 +275,49 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 "Modulate server error: $shown"
             )
         }
-        val synthetic = when (frame.verdict) {
-            "synthetic" -> frame.confidence
-            "non-synthetic" -> 1f - frame.confidence
-            else -> 0f
+
+        if (collected.isEmpty()) {
+            // Nothing yet. In the first seconds of a call that is normal, not a failure:
+            // report "no verdict for this chunk" so the call UI stays quiet and keeps
+            // streaming. Only a real silence after the warmup window is an error.
+            return if (sessionAudioMs <= WARMUP_MS) {
+                ModulateAnalysisOutcome.Success(
+                    ModulateChunkResult(syntheticProbability = 0f, audioQualityIssue = "SILENT")
+                )
+            } else {
+                ModulateAnalysisOutcome.Unavailable(
+                    "لم تصل نتيجة Modulate في الوقت المتوقع",
+                    "Modulate analysis timed out"
+                )
+            }
+        }
+
+        // Frames are cumulative windows: the newest one is the current estimate.
+        val newest = collected.last()
+        val peakSynthetic = collected.maxOf { frame ->
+            when (frame.verdict) {
+                "synthetic" -> frame.confidence
+                "non-synthetic" -> 1f - frame.confidence
+                else -> 0f
+            }
         }.coerceIn(0f, 0.99f)
-        val noteAr = if (frame.verdict == "synthetic") listOf("Modulate رصد مؤشرات صوت مولّد بالذكاء الاصطناعي (${(synthetic * 100).toInt()}%)") else emptyList()
-        val noteEn = if (frame.verdict == "synthetic") listOf("Modulate detected synthetic voice cues (${(synthetic * 100).toInt()}%)") else emptyList()
+        val synthetic = when (newest.verdict) {
+            "synthetic" -> newest.confidence
+            "non-synthetic" -> 1f - newest.confidence
+            else -> peakSynthetic
+        }.coerceIn(0f, 0.99f)
+        val onlyNoContent = collected.all { it.verdict == "no-content" }
+        val flagged = synthetic >= 0.5f || newest.verdict == "synthetic"
+        val noteAr = if (flagged) {
+            listOf("Modulate رصد مؤشرات صوت مولّد بالذكاء الاصطناعي (${(synthetic * 100).toInt()}%)")
+        } else {
+            emptyList()
+        }
+        val noteEn = if (flagged) {
+            listOf("Modulate detected synthetic voice cues (${(synthetic * 100).toInt()}%)")
+        } else {
+            emptyList()
+        }
         return ModulateAnalysisOutcome.Success(
             ModulateChunkResult(
                 syntheticProbability = synthetic,
@@ -266,7 +325,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 reasonsEn = noteEn,
                 notesAr = noteAr,
                 notesEn = noteEn,
-                audioQualityIssue = if (frame.verdict == "no-content") "SILENT" else "NONE"
+                audioQualityIssue = if (onlyNoContent) "SILENT" else "NONE"
             )
         )
     }
