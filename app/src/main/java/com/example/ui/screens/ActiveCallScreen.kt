@@ -211,6 +211,7 @@ fun ActiveCallScreen(
                     confidencePercent = state.confidencePercent,
                     speakerSimilarityPercent = state.speakerSimilarityPercent,
                     syntheticPercent = state.syntheticPercent,
+                    aiAnalyzing = state.aiAnalyzing,
                     scamPercent = state.scamPercent,
                     reasons = if (lang == AppLanguage.AR) state.reasonsAr else state.reasonsEn,
                     amplitudes = state.liveAmplitudes,
