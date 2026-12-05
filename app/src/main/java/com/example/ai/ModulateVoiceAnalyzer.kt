@@ -42,7 +42,8 @@ data class ModulateChunkResult(
     val notesAr: List<String> = emptyList(),
     val notesEn: List<String> = emptyList(),
     val updatedSummary: String = "",
-    val audioQualityIssue: String = "NONE"
+    val audioQualityIssue: String = "NONE",
+    val awaitingFirstFrame: Boolean = false
 )
 
 sealed interface ModulateAnalysisOutcome {
@@ -279,7 +280,11 @@ class ModulateVoiceAnalyzer(private val context: Context) {
             // take much longer than one chunk, so keep the stream open and stay in the
             // "analyzing" state for as long as the call runs.
             return ModulateAnalysisOutcome.Success(
-                ModulateChunkResult(syntheticProbability = 0f, audioQualityIssue = "SILENT")
+                ModulateChunkResult(
+                    syntheticProbability = 0f,
+                    audioQualityIssue = "SILENT",
+                    awaitingFirstFrame = true
+                )
             )
         }
 
