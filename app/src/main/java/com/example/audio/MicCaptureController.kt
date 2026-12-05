@@ -55,14 +55,7 @@ object MicCaptureController {
         ).coerceAtLeast(SAMPLE_RATE / 2)
         val bufferSize = minBuf * 2
 
-        val allCandidates = buildList {
-            add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
-            add(MediaRecorder.AudioSource.MIC to "MIC")
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED")
-            }
-            add(MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION")
-        }
+        val allCandidates = candidates(includeCallSources = false)
         val ordered = allCandidates.drop(startCandidateIndex.coerceIn(0, allCandidates.lastIndex)) +
             allCandidates.take(startCandidateIndex.coerceIn(0, allCandidates.lastIndex))
 
@@ -95,6 +88,131 @@ object MicCaptureController {
             }
         }
         return null
+    }
+
+    /**
+     * Audio sources in the order the call path should try them: the carrier line first
+     * (VOICE_CALL, then VOICE_DOWNLINK), then the microphone sources. Only some ROMs let a
+     * third-party dialer read the call sources; everywhere else they open and deliver digital
+     * silence, which [openAudibleRecorder] detects and skips.
+     */
+    private fun candidates(includeCallSources: Boolean): List<Pair<Int, String>> {
+        val list = mutableListOf<Pair<Int, String>>()
+        if (includeCallSources) {
+            list.add(MediaRecorder.AudioSource.VOICE_CALL to "VOICE_CALL")
+            list.add(MediaRecorder.AudioSource.VOICE_DOWNLINK to "VOICE_DOWNLINK")
+        }
+        list.add(MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION")
+        list.add(MediaRecorder.AudioSource.MIC to "MIC")
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            list.add(MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED")
+        }
+        list.add(MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION")
+        return list
+    }
+
+    /**
+     * Opens the first source that actually delivers sound, walking [candidates] in order with no
+     * user interaction. A source that opens but only returns zeros (what a locked phone does with
+     * VOICE_CALL / VOICE_DOWNLINK) is released and the next one is tried, so the app never records
+     * silence while a better source is available.
+     */
+    @SuppressLint("MissingPermission")
+    fun openAudibleRecorder(
+        attachHardwareEffects: Boolean = false,
+        attachEchoCanceler: Boolean = false,
+        includeCallSources: Boolean = true
+    ): OpenedAudioRecorder? {
+        var firstOpened: OpenedAudioRecorder? = null
+        for ((source, label) in candidates(includeCallSources)) {
+            val opened = openSource(source, label, attachHardwareEffects, attachEchoCanceler) ?: continue
+            if (probeSource(opened)) {
+                Log.i(TAG, "Audible capture source: $label")
+                if (firstOpened != null && firstOpened !== opened) firstOpened.releaseSafely()
+                return opened
+            }
+            Log.i(TAG, "Source $label opened but stayed silent - skipping")
+            if (firstOpened == null) firstOpened = opened else opened.releaseSafely()
+        }
+        if (firstOpened != null) {
+            Log.w(TAG, "No source delivered sound; using ${firstOpened.sourceLabel} anyway")
+        }
+        return firstOpened
+    }
+
+    /** Starts the recorder briefly and reports whether any non-zero sample arrived. */
+    @SuppressLint("MissingPermission")
+    private fun probeSource(opened: OpenedAudioRecorder): Boolean {
+        var audible = false
+        try {
+            opened.recorder.startRecording()
+            val buffer = ShortArray(1600)
+            var peak = 0
+            var frames = 0
+            while (frames < 4 && peak == 0) {
+                val read = opened.recorder.read(buffer, 0, buffer.size)
+                if (read > 0) {
+                    for (i in 0 until read) {
+                        val value = kotlin.math.abs(buffer[i].toInt())
+                        if (value > peak) peak = value
+                    }
+                }
+                frames++
+            }
+            audible = peak > 0
+        } catch (t: Throwable) {
+            Log.w(TAG, "Probe failed for ${opened.sourceLabel}", t)
+        } finally {
+            try {
+                if (opened.recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    opened.recorder.stop()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        return audible
+    }
+
+    /** Opens one specific audio source, or null when it does not initialise on this device. */
+    @SuppressLint("MissingPermission")
+    private fun openSource(
+        source: Int,
+        label: String,
+        attachHardwareEffects: Boolean,
+        attachEchoCanceler: Boolean
+    ): OpenedAudioRecorder? {
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(SAMPLE_RATE / 2)
+        val bufferSize = minBuf * 2
+        return try {
+            val rec = AudioRecord(
+                source,
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                bufferSize
+            )
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return null
+            }
+            var ns: NoiseSuppressor? = null
+            var aec: AcousticEchoCanceler? = null
+            val sid = rec.audioSessionId
+            if (attachHardwareEffects && NoiseSuppressor.isAvailable()) {
+                ns = NoiseSuppressor.create(sid)?.apply { enabled = true }
+            }
+            if (attachEchoCanceler && AcousticEchoCanceler.isAvailable()) {
+                aec = AcousticEchoCanceler.create(sid)?.apply { enabled = true }
+            }
+            OpenedAudioRecorder(rec, label, bufferSize, ns, aec)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to open AudioRecord source=$label", e)
+            null
+        }
     }
 
     /**
