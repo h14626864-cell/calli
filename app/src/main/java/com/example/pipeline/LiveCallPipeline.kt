@@ -95,6 +95,9 @@ class LiveCallPipeline(
     private val antiSpoofRolling = AntiSpoofRollingTracker(AntiSpoofConfig.ROLLING_WINDOW_CHUNKS)
     private var rollingSummary: String = ""
     private var silentStreakCount: Int = 0
+    private var isFarEndCapture: Boolean = false
+    private var captureNoticeAr: String? = null
+    private var captureNoticeEn: String? = null
     private var previousRevealedVerdict: RiskLevel = RiskLevel.LISTENING
     private var previousSimilarityAvg: Int? = null
     private var highestRiskMoment: HighestRiskMoment? = null
@@ -144,7 +147,23 @@ class LiveCallPipeline(
     }
 
     fun updateAudioSourceLabel(label: String) {
+        isFarEndCapture = label.startsWith("FAR_END")
         _state.update { it.copy(audioSourceLabel = label) }
+    }
+
+    /**
+     * Surfaces a capture problem in the live call UI. The far-end path must never fail
+     * quietly and leave the user thinking the call is being analyzed.
+     */
+    fun reportCaptureProblem(reasonAr: String, reasonEn: String) {
+        captureNoticeAr = reasonAr
+        captureNoticeEn = reasonEn
+        _state.update { it.copy(warningBannerAr = reasonAr, warningBannerEn = reasonEn) }
+    }
+
+    fun clearCaptureProblem() {
+        captureNoticeAr = null
+        captureNoticeEn = null
     }
 
     fun pushLiveAmplitude(normalizedAmp: Float) {
@@ -173,6 +192,9 @@ class LiveCallPipeline(
         antiSpoofRolling.clear()
         rollingSummary = ""
         silentStreakCount = 0
+        isFarEndCapture = false
+        captureNoticeAr = null
+        captureNoticeEn = null
         previousRevealedVerdict = RiskLevel.LISTENING
         previousSimilarityAvg = null
         highestRiskMoment = null
@@ -299,8 +321,16 @@ class LiveCallPipeline(
                 _state.update {
                     it.copy(
                         chunksProcessed = it.chunksProcessed + 1,
-                        warningBannerAr = "لا يمكن تحليل صوت الطرف الآخر بوضوح بدون مكبر الصوت — أمان يفعّله تلقائياً للتحليل",
-                        warningBannerEn = "The far-end voice cannot be analyzed clearly without speakerphone — Aman enables it automatically for analysis"
+                        warningBannerAr = if (isFarEndCapture) {
+                            "مفيش صوت واصل من المكالمة عبر Shizuku — اتأكد إن Shizuku لسه شغّال وإن الصلاحية متاحة لأمان"
+                        } else {
+                            "لا يمكن تحليل صوت الطرف الآخر بوضوح بدون مكبر الصوت — أمان يفعّله تلقائياً للتحليل"
+                        },
+                        warningBannerEn = if (isFarEndCapture) {
+                            "No call audio is arriving through Shizuku - check that Shizuku is still running and that Aman still has the grant"
+                        } else {
+                            "The far-end voice cannot be analyzed clearly without speakerphone - Aman enables it automatically for analysis"
+                        }
                     )
                 }
             } else {
@@ -597,8 +627,8 @@ class LiveCallPipeline(
                 reasonsAr = combinedReasonsAr,
                 reasonsEn = combinedReasonsEn,
                 notes = updatedNotes,
-                warningBannerAr = noisyWarningAr ?: aiBannerAr,
-                warningBannerEn = noisyWarningEn ?: aiBannerEn,
+                warningBannerAr = captureNoticeAr ?: (noisyWarningAr ?: aiBannerAr),
+                warningBannerEn = captureNoticeEn ?: (noisyWarningEn ?: aiBannerEn),
                 chunksProcessed = s.chunksProcessed + 1,
                 aiAnalyzing = aiAnalyzingNow,
                 aiUnavailableNotice = aiUnavailable,
