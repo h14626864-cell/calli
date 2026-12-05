@@ -280,6 +280,7 @@ data class LiveCallUiState(
     val chunksProcessed: Int = 0,
     val chunksQueued: Int = 0,
     val aiUnavailableNotice: Boolean = false,
+    val aiAnalyzing: Boolean = false,
     val activeDenoiserEngine: String = "DSP",
     val activeVerifierEngine: String = "DSP",
     val activeAntiSpoofEngine: String = "ONNX AASIST-L",
