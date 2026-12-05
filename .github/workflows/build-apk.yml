@@ -5,11 +5,12 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -31,7 +32,15 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Restore debug signing key
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: aman-debug-keystore-v1
+
       - name: Create debug signing key
+        if: steps.keystore-cache.outputs.cache-hit != 'true'
         run: |
           keytool -genkeypair -v \
             -keystore debug.keystore \
@@ -50,3 +59,17 @@ jobs:
           name: aman-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish debug release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: aman-debug-build-${{ github.run_number }}
+          name: Aman debug build ${{ github.run_number }}
+          body: |
+            Debug-signed build for testing.
+
+            - antispoof.onnx (AASIST-L) is now bundled in the APK, so the on-device anti-spoof detector loads instead of staying disabled.
+            - Modulate failures now report the exact failing stage (no data connection, DNS/TCP blocked, TLS rejected, HTTP status, or a server error frame) and the client retries once.
+            - Far-end call audio: root recorder first (su + app_process), then Shizuku, then speakerphone + microphone.
+          files: app/build/outputs/apk/debug/app-debug.apk
+          prerelease: true
