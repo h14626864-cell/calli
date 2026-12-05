@@ -466,6 +466,7 @@ fun FullScreenInCallScreen(
                                         confidencePercent = liveState.confidencePercent,
                                         speakerSimilarityPercent = liveState.speakerSimilarityPercent,
                                         syntheticPercent = liveState.syntheticPercent,
+                                        aiAnalyzing = liveState.aiAnalyzing,
                                         scamPercent = liveState.scamPercent,
                                         reasons = if (lang == AppLanguage.AR) liveState.reasonsAr else liveState.reasonsEn,
                                         amplitudes = liveState.liveAmplitudes,
