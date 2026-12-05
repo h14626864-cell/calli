@@ -396,7 +396,7 @@ class OnnxAntiSpoofDetector(
             if (importedFile.exists() && importedFile.length() > 1024L) {
                 importedFile.readBytes()
             } else {
-                context.assets.open(assetPath).use { it.readBytes() }
+                readBundledModel()
             }
         } catch (e: Exception) {
             loadDiagnosticMessage = "Model file not found at assets/$assetPath"
@@ -424,6 +424,38 @@ class OnnxAntiSpoofDetector(
             loadDiagnosticMessage = "ONNX load error: ${e.message ?: e.javaClass.simpleName}"
             Log.w(TAG, "Failed to load AASIST-L ONNX model", e)
         }
+    }
+
+    /**
+     * Reads the anti-spoof model shipped inside the APK. The exact asset name is tried first,
+     * then any other .onnx file under models/, so the detector still loads if the bundled file
+     * is renamed.
+     */
+    private fun readBundledModel(): ByteArray? {
+        val direct = try {
+            context.assets.open(assetPath).use { it.readBytes() }
+        } catch (e: Exception) {
+            null
+        }
+        if (direct != null && direct.isNotEmpty()) return direct
+        val names = try {
+            context.assets.list("models").orEmpty()
+        } catch (e: Exception) {
+            emptyArray<String>()
+        }
+        for (name in names) {
+            if (!name.endsWith(".onnx", ignoreCase = true)) continue
+            val bytes = try {
+                context.assets.open("models/$name").use { it.readBytes() }
+            } catch (e: Exception) {
+                null
+            }
+            if (bytes != null && bytes.isNotEmpty()) {
+                Log.i(TAG, "Using bundled anti-spoof model models/$name")
+                return bytes
+            }
+        }
+        return null
     }
 
     override fun importExternalModel(uri: Uri): Boolean {
