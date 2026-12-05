@@ -308,6 +308,7 @@ fun FloatingVerdictGlassCard(
     speakerSimilarityPercent: Int?,
     syntheticPercent: Int,
     scamPercent: Int,
+    aiAnalyzing: Boolean = false,
     reasons: List<String>,
     amplitudes: List<Float>,
     antiSpoofRollingScore: Float? = null,
@@ -422,7 +423,7 @@ fun FloatingVerdictGlassCard(
                 )
                 InlineStatItem(
                     label = tr(lang, "مؤشر اصطناعي", "Synthetic indicator"),
-                    value = "$syntheticPercent%",
+                    value = if (aiAnalyzing) tr(lang, "بيتحلل...", "Analyzing...") else "$syntheticPercent%",
                     modifier = Modifier.weight(1f)
                 )
                 InlineStatItem(
