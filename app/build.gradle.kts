@@ -8,6 +8,29 @@ plugins {
   alias(libs.plugins.secrets)
 }
 
+// The Secrets Gradle Plugin writes an invalid Java literal when a .env value is blank
+// (public static final String X = ;), which fails compileDebugJavaWithJavac. So the Modulate
+// fields are generated here instead, from the same .env / .env.example files, and the plugin
+// is told to ignore those keys.
+val envFiles = listOf(rootProject.file(".env"), rootProject.file(".env.example"))
+
+fun envString(key: String): String {
+  for (file in envFiles) {
+    if (!file.exists()) continue
+    for (raw in file.readLines()) {
+      val line = raw.trim()
+      if (line.isEmpty() || line.startsWith("#")) continue
+      val eq = line.indexOf('=')
+      if (eq <= 0) continue
+      if (line.substring(0, eq).trim() == key) {
+        val value = line.substring(eq + 1).trim()
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+      }
+    }
+  }
+  return "\"\""
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -20,6 +43,10 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    buildConfigField("String", "MODULATE_API_KEY", envString("MODULATE_API_KEY"))
+    buildConfigField("String", "MODULATE_PROXY_URL", envString("MODULATE_PROXY_URL"))
+    buildConfigField("String", "MODULATE_PROXY_TOKEN", envString("MODULATE_PROXY_TOKEN"))
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -81,6 +108,8 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
+  // Generated above instead, so blank values are allowed.
+  ignoreList.add("MODULATE_.*")
 }
 
 
