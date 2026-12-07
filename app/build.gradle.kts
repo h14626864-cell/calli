@@ -82,6 +82,28 @@ secrets {
 }
 
 
+// Rebuilds antispoof.onnx from the committed base64 parts so local/Android Studio builds
+// get the same model that CI bundles. Skipped when the .onnx already exists.
+val decodeAntiSpoofModel by tasks.registering {
+  val modelsDir = layout.projectDirectory.dir("src/main/assets/models")
+  doLast {
+    val dir = modelsDir.asFile
+    val out = File(dir, "antispoof.onnx")
+    if (out.exists() && out.length() > 1024L) return@doLast
+    val parts = dir.listFiles { f -> f.name.matches(Regex("onnxpart_\\d+\\.b64")) }
+      ?.sortedBy { it.name.removePrefix("onnxpart_").removeSuffix(".b64").toInt() }
+      .orEmpty()
+    if (parts.isEmpty()) {
+      logger.warn("antispoof.onnx missing and no onnxpart_*.b64 found: on-device anti-spoof disabled")
+      return@doLast
+    }
+    val b64 = parts.joinToString("") { it.readText().filterNot(Char::isWhitespace) }
+    out.writeBytes(java.util.Base64.getDecoder().decode(b64))
+    logger.lifecycle("Decoded antispoof.onnx (${out.length()} bytes)")
+  }
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(decodeAntiSpoofModel) }
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {

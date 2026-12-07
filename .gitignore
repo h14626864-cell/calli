@@ -16,3 +16,6 @@
 local.properties
 .env
 debug.keystore
+
+# decoded at build time from onnxpart_*.b64
+app/src/main/assets/models/antispoof.onnx

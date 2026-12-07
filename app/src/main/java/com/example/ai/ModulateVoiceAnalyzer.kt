@@ -11,14 +11,22 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.Socket
 import java.util.concurrent.TimeUnit
 
@@ -58,14 +66,50 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         private const val PORT = 443
         private const val ENDPOINT = "wss://$HOST/api/velma-2-synthetic-voice-detection-streaming"
         private const val CONNECT_TIMEOUT_MS = 20_000L
+        /** Per-address TCP timeout; short so a dead address fails over before the overall wait ends. */
+        private const val TCP_CONNECT_TIMEOUT_MS = 6_000L
         private const val RESULT_TIMEOUT_MS = 9_000L
         /** How long one chunk waits for a frame before giving up for this chunk. */
         private const val FRAME_WAIT_MS = 2_000L
         private const val CONNECT_ATTEMPTS = 2
     }
 
+    /** Last connection stage reached, so a timeout can say where it hung (DNS, TCP, TLS or upgrade). */
+    @Volatile private var connectStage: String = "not started"
+
+    /**
+     * OkHttp 4.10 tries addresses one by one, each with the full connect timeout. On networks with a
+     * broken IPv6 route (common on home routers) the first AAAA address hangs for the whole timeout
+     * while the IPv4 one would have worked. Putting IPv4 first avoids that.
+     */
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            return all.filterIsInstance<Inet4Address>() + all.filterNot { it is Inet4Address }
+        }
+    }
+
+    private val stageListener = object : EventListener() {
+        override fun dnsStart(call: Call, domainName: String) { connectStage = "DNS lookup" }
+        override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
+            connectStage = "TCP connect to ${inetSocketAddress.address?.hostAddress}"
+        }
+        override fun connectFailed(
+            call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?, ioe: IOException
+        ) {
+            connectStage = "TCP failed to ${inetSocketAddress.address?.hostAddress}: ${ioe.message}"
+        }
+        override fun secureConnectStart(call: Call) { connectStage = "TLS handshake" }
+        override fun requestHeadersStart(call: Call) { connectStage = "waiting for WebSocket upgrade reply" }
+        override fun responseHeadersEnd(call: Call, response: Response) {
+            connectStage = "server answered HTTP ${response.code}"
+        }
+    }
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        .dns(ipv4FirstDns)
+        .eventListener(stageListener)
+        .connectTimeout(TCP_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
@@ -100,22 +144,40 @@ class ModulateVoiceAnalyzer(private val context: Context) {
     }
 
     /** DNS + TCP reachability probe, so "no data" and "network blocks Modulate" are told apart. */
-    private suspend fun probeTcp(): String? = withContext(Dispatchers.IO) {
+    private suspend fun probeTcp(host: String, port: Int): String? = withContext(Dispatchers.IO) {
         try {
             Socket().use { probe ->
-                probe.connect(InetSocketAddress(HOST, PORT), 6_000)
+                probe.connect(InetSocketAddress(host, port), 6_000)
             }
             null
         } catch (t: Throwable) {
             val detail = t.message ?: t.javaClass.simpleName
-            "DNS/TCP to $HOST:$PORT failed ($detail)"
+            "DNS/TCP to $host:$port failed ($detail)"
         }
+    }
+
+    /** Proxy mode keeps the real Modulate key on your server instead of inside the APK. */
+    private fun proxyUrl(): String = BuildConfig.MODULATE_PROXY_URL.trim()
+
+    /** Maps documented Modulate WebSocket close codes to plain text. */
+    private fun describeCloseCode(code: Int, reason: String): String = when (code) {
+        4001 -> "server: Modulate API key is missing or invalid"
+        4003 -> "server: request not permitted"
+        4004 -> "server: this API key has no access to the synthetic-voice model"
+        4029 -> "server: Modulate credits are exhausted"
+        4030 -> "server: concurrent connection limit reached"
+        4031 -> "server: Modulate monthly usage limit reached"
+        4002 -> "server: audio does not match the declared format"
+        1003 -> "server: invalid connection parameters"
+        1011 -> "server: Modulate internal error"
+        else -> "WebSocket $code${if (reason.isBlank()) "" else ": $reason"}"
     }
 
     suspend fun startSession(): ModulateAnalysisOutcome? {
         if (sessionOpen) return null
+        val proxy = proxyUrl()
         val key = BuildConfig.MODULATE_API_KEY.trim()
-        if (key.isBlank()) {
+        if (key.isBlank() && proxy.isBlank()) {
             return ModulateAnalysisOutcome.Unavailable(
                 "مفتاح Modulate غير مضبوط داخل التطبيق — أضفه في ملف .env وأعد بناء الـAPK",
                 "Modulate API key is not configured in this build"
@@ -127,7 +189,11 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 "No data connection on this device right now"
             )
         }
-        val tcpIssue = probeTcp()
+        val probeUri = runCatching { java.net.URI(if (proxy.isNotBlank()) proxy else ENDPOINT) }.getOrNull()
+        val tcpIssue = probeTcp(
+            probeUri?.host ?: HOST,
+            probeUri?.port?.takeIf { it > 0 } ?: PORT
+        )
         if (tcpIssue != null) {
             lastFailure = tcpIssue
             return ModulateAnalysisOutcome.Unavailable(
@@ -154,8 +220,15 @@ class ModulateVoiceAnalyzer(private val context: Context) {
     private suspend fun connectOnce(key: String): ModulateAnalysisOutcome? {
         val opened = CompletableDeferred<Unit>()
         connected = opened
-        val url = "$ENDPOINT?api_key=${java.net.URLEncoder.encode(key, "UTF-8")}" +
-            "&audio_format=s16le&sample_rate=16000&num_channels=1"
+        connectStage = "starting"
+        val proxy = proxyUrl()
+        val params = "audio_format=s16le&sample_rate=16000&num_channels=1"
+        val url = if (proxy.isNotBlank()) {
+            val token = java.net.URLEncoder.encode(BuildConfig.MODULATE_PROXY_TOKEN.trim(), "UTF-8")
+            "$proxy?token=$token&$params"
+        } else {
+            "$ENDPOINT?api_key=${java.net.URLEncoder.encode(key, "UTF-8")}&$params"
+        }
         socket = client.newWebSocket(
             Request.Builder().url(url).build(),
             object : WebSocketListener() {
@@ -178,7 +251,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                    lastFailure = "WebSocket $code${if (reason.isBlank()) "" else ": $reason"}"
+                    if (code != 1000) lastFailure = describeCloseCode(code, reason)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -191,9 +264,11 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 ?.let { null }
                 ?: run {
                     socket?.cancel()
+                    lastFailure = "timeout at: $connectStage"
+                    Log.w(TAG, "Modulate connect timed out at: $connectStage")
                     ModulateAnalysisOutcome.Unavailable(
-                        "تعذر فتح اتصال Modulate (لا يوجد رد خلال 20 ثانية — تحقق من الإنترنت)",
-                        "Could not open Modulate connection (no response in 20s)"
+                        "تعذر فتح اتصال Modulate خلال 20 ثانية — توقف عند: $connectStage",
+                        "Could not open Modulate connection in 20s — stuck at: $connectStage"
                     )
                 }
         } catch (e: Exception) {

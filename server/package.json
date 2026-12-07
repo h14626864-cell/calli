@@ -1,0 +1,8 @@
+{
+  "name": "aman-modulate-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "main": "modulate-proxy.js",
+  "scripts": { "start": "node modulate-proxy.js" },
+  "dependencies": { "ws": "^8.18.0" }
+}
