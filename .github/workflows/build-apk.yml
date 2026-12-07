@@ -58,6 +58,15 @@ jobs:
           ls -l antispoof.onnx
           test "$(wc -c < antispoof.onnx)" -eq 628356
 
+      - name: Create .env from repository secrets (only if the secret is set)
+        env:
+          KEY: ${{ secrets.MODULATE_API_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            printf 'MODULATE_API_KEY=%s\nMODULATE_PROXY_URL=\nMODULATE_PROXY_TOKEN=\n' "$KEY" > .env
+          fi
+          test -s .env || echo "::warning::No .env in repo and no MODULATE_API_KEY secret: Modulate will be disabled"
+
       - name: Build debug APK
         run: gradle :app:assembleDebug --no-daemon
 

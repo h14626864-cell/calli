@@ -14,7 +14,6 @@
 .externalNativeBuild
 .cxx
 local.properties
-.env
 debug.keystore
 
 # decoded at build time from onnxpart_*.b64
