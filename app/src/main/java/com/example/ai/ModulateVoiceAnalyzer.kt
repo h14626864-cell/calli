@@ -11,22 +11,17 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.Call
 import okhttp3.Dns
-import okhttp3.EventListener
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
-import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.Socket
 import java.util.concurrent.TimeUnit
 
@@ -74,9 +69,6 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         private const val CONNECT_ATTEMPTS = 2
     }
 
-    /** Last connection stage reached, so a timeout can say where it hung (DNS, TCP, TLS or upgrade). */
-    @Volatile private var connectStage: String = "not started"
-
     /**
      * OkHttp 4.10 tries addresses one by one, each with the full connect timeout. On networks with a
      * broken IPv6 route (common on home routers) the first AAAA address hangs for the whole timeout
@@ -89,26 +81,8 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         }
     }
 
-    private val stageListener = object : EventListener() {
-        override fun dnsStart(call: Call, domainName: String) { connectStage = "DNS lookup" }
-        override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) {
-            connectStage = "TCP connect to ${inetSocketAddress.address?.hostAddress}"
-        }
-        override fun connectFailed(
-            call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?, ioe: IOException
-        ) {
-            connectStage = "TCP failed to ${inetSocketAddress.address?.hostAddress}: ${ioe.message}"
-        }
-        override fun secureConnectStart(call: Call) { connectStage = "TLS handshake" }
-        override fun requestHeadersStart(call: Call) { connectStage = "waiting for WebSocket upgrade reply" }
-        override fun responseHeadersEnd(call: Call, response: Response) {
-            connectStage = "server answered HTTP ${response.code}"
-        }
-    }
-
     private val client = OkHttpClient.Builder()
         .dns(ipv4FirstDns)
-        .eventListener(stageListener)
         .connectTimeout(TCP_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
@@ -173,6 +147,71 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         else -> "WebSocket $code${if (reason.isBlank()) "" else ": $reason"}"
     }
 
+
+    /**
+     * Manual step-by-step probe, run only after a connect timeout. OkHttp silences event listeners
+     * for WebSocket calls, so this does DNS, TCP, TLS and the HTTP upgrade by hand and reports
+     * exactly which step fails or hangs. It never includes the URL or the API key in its output.
+     */
+    private suspend fun diagnoseConnect(url: String): String = withContext(Dispatchers.IO) {
+        val sb = StringBuilder()
+        val t0 = System.currentTimeMillis()
+        fun el() = "${System.currentTimeMillis() - t0}ms"
+        try {
+            val uri = java.net.URI(url.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://"))
+            val host = uri.host
+            val port = if (uri.port > 0) uri.port else 443
+            val addrs = try {
+                ipv4FirstDns.lookup(host)
+            } catch (e: Exception) {
+                return@withContext "DNS failed: ${e.javaClass.simpleName} ${e.message}"
+            }
+            sb.append("DNS ok (${addrs.joinToString { it.hostAddress ?: "?" }}) ${el()}; ")
+            var raw: Socket? = null
+            for (a in addrs) {
+                val s = Socket()
+                try {
+                    s.connect(InetSocketAddress(a, port), 4_000)
+                    raw = s
+                    sb.append("TCP ok ${a.hostAddress} ${el()}; ")
+                    break
+                } catch (e: Exception) {
+                    sb.append("TCP fail ${a.hostAddress} (${e.javaClass.simpleName}) ${el()}; ")
+                    runCatching { s.close() }
+                }
+            }
+            if (raw == null) return@withContext sb.toString()
+            val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+            val ssl = factory.createSocket(raw, host, port, true) as javax.net.ssl.SSLSocket
+            ssl.soTimeout = 5_000
+            try {
+                ssl.startHandshake()
+                sb.append("TLS ok ${el()}; ")
+            } catch (e: Exception) {
+                sb.append("TLS fail ${e.javaClass.simpleName}: ${e.message} ${el()}")
+                runCatching { ssl.close() }
+                return@withContext sb.toString()
+            }
+            val path = (uri.rawPath.takeUnless { it.isNullOrEmpty() } ?: "/") +
+                (uri.rawQuery?.let { "?$it" } ?: "")
+            val req = "GET $path HTTP/1.1\r\nHost: $host\r\nUpgrade: websocket\r\n" +
+                "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ssl.outputStream.write(req.toByteArray())
+            ssl.outputStream.flush()
+            val line = try {
+                ssl.inputStream.bufferedReader().readLine()
+            } catch (e: java.net.SocketTimeoutException) {
+                "no reply in 5s"
+            }
+            sb.append("upgrade reply: $line ${el()}")
+            runCatching { ssl.close() }
+        } catch (e: Exception) {
+            sb.append("diag error ${e.javaClass.simpleName}: ${e.message}")
+        }
+        sb.toString()
+    }
+
     suspend fun startSession(): ModulateAnalysisOutcome? {
         if (sessionOpen) return null
         val proxy = proxyUrl()
@@ -220,7 +259,6 @@ class ModulateVoiceAnalyzer(private val context: Context) {
     private suspend fun connectOnce(key: String): ModulateAnalysisOutcome? {
         val opened = CompletableDeferred<Unit>()
         connected = opened
-        connectStage = "starting"
         val proxy = proxyUrl()
         val params = "audio_format=s16le&sample_rate=16000&num_channels=1"
         val url = if (proxy.isNotBlank()) {
@@ -264,11 +302,12 @@ class ModulateVoiceAnalyzer(private val context: Context) {
                 ?.let { null }
                 ?: run {
                     socket?.cancel()
-                    lastFailure = "timeout at: $connectStage"
-                    Log.w(TAG, "Modulate connect timed out at: $connectStage")
+                    val diag = diagnoseConnect(url)
+                    lastFailure = "timeout: $diag"
+                    Log.w(TAG, "Modulate connect timed out: $diag")
                     ModulateAnalysisOutcome.Unavailable(
-                        "تعذر فتح اتصال Modulate خلال 20 ثانية — توقف عند: $connectStage",
-                        "Could not open Modulate connection in 20s — stuck at: $connectStage"
+                        "تعذر فتح اتصال Modulate خلال 20 ثانية — $diag",
+                        "Could not open Modulate connection in 20s — $diag"
                     )
                 }
         } catch (e: Exception) {
