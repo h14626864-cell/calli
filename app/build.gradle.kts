@@ -1,3 +1,5 @@
+import java.util.Base64
+
 
 plugins {
   alias(libs.plugins.android.application)
@@ -98,7 +100,7 @@ val decodeAntiSpoofModel by tasks.registering {
       return@doLast
     }
     val b64 = parts.joinToString("") { it.readText().filterNot(Char::isWhitespace) }
-    out.writeBytes(java.util.Base64.getDecoder().decode(b64))
+    out.writeBytes(Base64.getDecoder().decode(b64))
     logger.lifecycle("Decoded antispoof.onnx (${out.length()} bytes)")
   }
 }
