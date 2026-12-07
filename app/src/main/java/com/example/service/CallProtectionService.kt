@@ -198,6 +198,14 @@ class CallProtectionService : Service() {
                     "Aman is listening through the microphone because call audio is not available: Shizuku " + shizukuState.name +
                         " - grant it in Settings so Aman can hear the caller directly"
                 )
+            } else {
+                // Shizuku is running and granted, so the failure happened when opening the stream.
+                // Show the real reason instead of silently falling back to the microphone.
+                val why = com.example.shizuku.ShizukuAudioBridge.lastError.ifBlank { "unknown" }
+                pipeline.reportCaptureProblem(
+                    "Shizuku متصل لكن فشل فتح صوت المكالمة: $why — أمان بيسمع من المايك والمكبر بدلًا من كده",
+                    "Shizuku is connected but opening call audio failed: $why - falling back to mic + speaker"
+                )
             }
 
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager

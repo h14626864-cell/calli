@@ -409,6 +409,24 @@ object TelecomCallBridge {
         }
     }
 
+    /** Re-requests the speaker only if the real audio route (not our cached state) is not speaker. */
+    fun ensureSpeakerRoute() {
+        val svc = activeService ?: return
+        val route = try {
+            @Suppress("DEPRECATION")
+            svc.callAudioState?.route
+        } catch (e: Exception) {
+            null
+        }
+        if (route != null && route != CallAudioState.ROUTE_SPEAKER) {
+            try {
+                svc.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
+            } catch (e: Exception) {
+                Log.w(TAG, "ensureSpeakerRoute failed", e)
+            }
+        }
+    }
+
     /** The analyzer listens to the handset mic, so the far-end caller must use speakerphone. */
     fun forceAnalysisAudio() {
         try {
@@ -506,6 +524,15 @@ class AmanInCallService : InCallService() {
                     cancelIncomingCallNotification()
                     // Live analysis requires the far-end voice to reach the handset mic.
                     TelecomCallBridge.forceAnalysisAudio()
+                    // Telecom often resets the route right after the call turns ACTIVE, so check the
+                    // real route a few times and re-request the speaker if it did not stick.
+                    serviceScope.launch {
+                        repeat(5) {
+                            delay(700L)
+                            if (call.state != Call.STATE_ACTIVE) return@launch
+                            TelecomCallBridge.ensureSpeakerRoute()
+                        }
+                    }
                     if (TelecomCallBridge.consumeAutoSpeakerRequest()) {
                         TelecomCallBridge.setAudioRoute(CallAudioState.ROUTE_SPEAKER)
                         serviceScope.launch {
