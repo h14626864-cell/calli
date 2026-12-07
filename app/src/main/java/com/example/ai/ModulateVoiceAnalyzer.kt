@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -62,7 +63,7 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         private const val ENDPOINT = "wss://$HOST/api/velma-2-synthetic-voice-detection-streaming"
         private const val CONNECT_TIMEOUT_MS = 20_000L
         /** Per-address TCP timeout; short so a dead address fails over before the overall wait ends. */
-        private const val TCP_CONNECT_TIMEOUT_MS = 6_000L
+        private const val TCP_CONNECT_TIMEOUT_MS = 4_000L
         private const val RESULT_TIMEOUT_MS = 9_000L
         /** How long one chunk waits for a frame before giving up for this chunk. */
         private const val FRAME_WAIT_MS = 2_000L
@@ -81,7 +82,14 @@ class ModulateVoiceAnalyzer(private val context: Context) {
         }
     }
 
+    /**
+     * The Modulate endpoint answers the WebSocket upgrade on HTTP/1.1 only. Left to negotiate
+     * ALPN, OkHttp can land on h2 and the upgrade then never completes, so the call hangs until
+     * the 20s timeout instead of failing fast. Pinning HTTP/1.1 makes the handshake behave like
+     * the manual probe that worked.
+     */
     private val client = OkHttpClient.Builder()
+        .protocols(listOf(Protocol.HTTP_1_1))
         .dns(ipv4FirstDns)
         .connectTimeout(TCP_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
